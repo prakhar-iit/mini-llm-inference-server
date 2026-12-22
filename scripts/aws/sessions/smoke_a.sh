@@ -9,7 +9,8 @@
 # Logs: results/smoke_a/<step>.log. Summary: results/smoke_a/summary.txt.
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
-export PATH="$HOME/.local/bin:$PATH" HF_HUB_DISABLE_TELEMETRY=1 MPLBACKEND=Agg
+# .venv/bin: FlashInfer runs `ninja` from PATH to compile its kernels.
+export PATH="$PWD/.venv/bin:$HOME/.local/bin:$PATH" HF_HUB_DISABLE_TELEMETRY=1 MPLBACKEND=Agg
 OUT=results/smoke_a
 M=models/Llama-3.1-8B
 PY=.venv/bin/python

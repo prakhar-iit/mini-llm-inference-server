@@ -5,7 +5,7 @@ description = "LLM inference server built from scratch, one measured optimizatio
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "torch>=2.4",
+    "torch>=2.5",  # scaled_dot_product_attention(enable_gqa=...)
     "transformers>=4.45",
     "safetensors",
     "huggingface_hub",
@@ -20,9 +20,12 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest", "openai", "matplotlib", "pandas", "datasets", "httpx"]
 # CUDA-only kernels. Linux only (EC2 instances).
-cuda = ["flashinfer-python; sys_platform == 'linux'"]
+# ninja: FlashInfer compiles its kernels on first use.
+cuda = ["flashinfer-python; sys_platform == 'linux'", "ninja; sys_platform == 'linux'"]
 # M5c. Separate from `cuda`: its torch/CUDA pins may not agree with FlashInfer's (decision 7).
-flashattn = ["vllm-flash-attn; sys_platform == 'linux'"]
+# From vLLM itself: the standalone vllm-flash-attn stopped at 2.6.2 (Sep 2024), which pins torch 2.4.
+# The floor matters: without it uv backtracks to a 2023 vLLM and builds it from source.
+flashattn = ["vllm>=0.35; sys_platform == 'linux'"]
 
 [build-system]
 requires = ["setuptools>=68"]

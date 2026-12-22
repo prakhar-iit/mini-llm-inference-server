@@ -5,6 +5,10 @@
 > **Amended 2026-11-14:** the Mac tier is dropped; nothing runs on the MacBook. Development and the
 > reference backend run on the g6.xlarge (L4).
 
+> **Amended 2026-12-22 (session A, first CUDA run):** M5c takes flash-attn from vLLM itself (`vllm>=0.35`), because
+> the standalone `vllm-flash-attn` package stopped at 2.6.2 (Sep 2024) and pins torch 2.4, which lacks
+> `enable_gqa`. FlashInfer also needs `ninja` on PATH to compile its kernels on first use (~90 s on the g6.xlarge).
+
 ## Choice
 - **M5 is built in three stages, all on one KV layout:**
   - **M5a, paged KV with `TorchRefBackend`** (any device): block manager, block tables, paged cache, ragged step
@@ -79,7 +83,7 @@ Bytes per block per layer = 2 (K and V) × 16 × Hkv × Dh × 2 (bf16):
   APIs and land with skipped tests, and M6 is built before any kernel has touched the pages. The layout was
   chosen to be what both kernels read, but a surprise in the session would mean reworking M5a–M6. Keep the kernel
   glue thin (the shared interface does the bookkeeping) so most bugs stay findable with the reference backend.
-- **Two CUDA dependencies:** `flashinfer-python` and `vllm-flash-attn` pin torch/CUDA versions and may not agree.
+- **Two CUDA dependencies:** `flashinfer-python` and `vllm` pin torch/CUDA versions and may not agree.
   If they conflict, M5c installs in its own environment for the GPU session.
 - **D3/N3 transfers gather:** a request's blocks are scattered in the pool, so an 8K prompt on the 8B is 512
   separate 64 KB pieces per layer (K and V each). NCCL needs them packed first (one gather kernel per layer);
