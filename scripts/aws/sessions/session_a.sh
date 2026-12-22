@@ -21,7 +21,7 @@ case $cmd in
   start)
     "${SSH[@]}" "ubuntu@$ip" "cd $R && mkdir -p results/smoke_a && tmux new-session -d -s smoke 'bash scripts/aws/sessions/smoke_a.sh 2>&1 | tee -a results/smoke_a/console.log'" ;;
   status)
-    "${SSH[@]}" "ubuntu@$ip" "cd $R && cat results/smoke_a/summary.txt; tail -n 5 results/smoke_a/console.log; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader" ;;
+    "${SSH[@]}" "ubuntu@$ip" "cd $R && tail -n 60 results/smoke_a/*/summary.txt; tail -n 5 results/smoke_a/console.log; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader" ;;
   fetch)
     mkdir -p results/session_a
     rsync -az -e "${SSH[*]}" "ubuntu@$ip:$R/results/" results/session_a/ ;;

@@ -4,15 +4,19 @@
 #   bash scripts/aws/sessions/smoke_a.sh          # every step, then stop the instance
 #   KEEP_UP=1 bash scripts/aws/sessions/smoke_a.sh  # don't stop it at the end
 #   DRY_RUN=1 bash scripts/aws/sessions/smoke_a.sh  # only print the steps
+#   MODEL=meta-llama/Llama-3.2-3B bash ...          # another model (default: the 8B), with its own logs and markers
 #
 # A failed step is recorded and the run continues. A rerun skips the steps that passed.
-# Logs: results/smoke_a/<step>.log. Summary: results/smoke_a/summary.txt.
+# Logs: results/smoke_a/<model>/<step>.log. Summary: summary.txt next to them.
 set -uo pipefail
 cd "$(dirname "$0")/../../.."
 # .venv/bin: FlashInfer runs `ninja` from PATH to compile its kernels.
 export PATH="$PWD/.venv/bin:$HOME/.local/bin:$PATH" HF_HUB_DISABLE_TELEMETRY=1 MPLBACKEND=Agg
-OUT=results/smoke_a
-M=models/Llama-3.1-8B
+MODEL=${MODEL:-meta-llama/Llama-3.1-8B}
+NAME=${MODEL##*/}
+OUT=results/smoke_a/$NAME
+M=models/$NAME
+export MINILLM_MODEL_DIR="$PWD/$M"  # the slow tests' model
 PY=.venv/bin/python
 PYFA=.venv-flashattn/bin/python
 M3=../minillm-m3
@@ -53,7 +57,7 @@ fi
 # with_server <port> <server env> <server flags> <client command>: start a server, wait for it, run, stop it.
 cat >"$OUT/with_server.sh" <<'EOS'
 port=$1 envs=$2 flags=$3 client=$4
-env $envs .venv/bin/python -m minillm.server --model-dir models/Llama-3.1-8B --port "$port" $flags &
+env $envs .venv/bin/python -m minillm.server --model-dir "$MINILLM_MODEL_DIR" --port "$port" $flags &
 pid=$!
 trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT
 for _ in $(seq 300); do
@@ -73,7 +77,7 @@ step uv 5m "command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh" ||
 step venv 20m "uv venv --clear --python 3.12 .venv && uv pip install --python $PY -e '.[dev,cuda]'" || exit 1
 step cuda 2m "$PY -c 'import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name())'" || exit 1
 step hf_login 1m ".venv/bin/hf auth whoami" || { echo "Log in first: .venv/bin/hf auth login"; exit 1; }
-step model 60m "$PY scripts/download_model.py" || exit 1
+step model 60m "$PY scripts/download_model.py $MODEL" || exit 1
 
 # --- A2, A3 tests ---------------------------------------------------------------------------------------------
 step tests_fast 20m "$PY -m pytest -q -rs"
@@ -87,20 +91,20 @@ fi
 step kernels_fi 30m "$PY -m pytest -q -rs -s -m 'slow or not slow' -k flashinfer tests/test_kernels.py | tee -a /dev/stderr | grep -E '[0-9]+ passed' | grep -vq skipped"
 
 # --- A5 every study's smoke command ---------------------------------------------------------------------------
-step s0_tiny 10m "$PY benchmarks/s0_no_cache.py --tiny --tag smoke-tiny"
-step s0 15m "$PY benchmarks/s0_no_cache.py --model-dir $M --lengths 128,512,2048 --reps 2 --gen-tokens 32 --tag smoke"
-step s1 15m "$PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128,512,2048 --decode-tokens 300 --tag smoke"
-step s2 30m "$WS 8000 '' '--max-batch-size 1 --max-model-len 2048 --timeline-log $OUT/s2_timeline.jsonl' '$PY benchmarks/s2_overhead_queueing.py --base-url http://127.0.0.1:8000 --vocab-size 128256 --overhead-n 20 --service-n 5 --per-rate 30 --warmup 0 --output-len 8 --rhos 0.3,0.6,0.9 --tag smoke'"
-step s3 30m "$PY benchmarks/s3_batch_sweep.py --model-dir $M --gpu l4 --batches 1,2,4,8,16 --decode-steps 32 --mixed-requests 32 --tag smoke"
+step s0_tiny 10m "$PY benchmarks/s0_no_cache.py --tiny --tag smoke-$NAME-tiny"
+step s0 15m "$PY benchmarks/s0_no_cache.py --model-dir $M --lengths 128,512,2048 --reps 2 --gen-tokens 32 --tag smoke-$NAME"
+step s1 15m "$PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128,512,2048 --decode-tokens 300 --tag smoke-$NAME"
+step s2 30m "$WS 8000 '' '--max-batch-size 1 --max-model-len 2048 --timeline-log $OUT/s2_timeline.jsonl' '$PY benchmarks/s2_overhead_queueing.py --base-url http://127.0.0.1:8000 --vocab-size 128256 --overhead-n 20 --service-n 5 --per-rate 30 --warmup 0 --output-len 8 --rhos 0.3,0.6,0.9 --tag smoke-$NAME'"
+step s3 30m "$PY benchmarks/s3_batch_sweep.py --model-dir $M --gpu l4 --batches 1,2,4,8,16 --decode-steps 32 --mixed-requests 32 --tag smoke-$NAME"
 S4="--vocab-size 128256 --a-shape 1024,16 --b-shape 64,128 --rates 0.25,0.5,1 --per-rate 40 --warmup 0"
 step m3_worktree 1m "test -d $M3 || git worktree add $M3 m3"
-step s4_m3 45m "$WS 8001 PYTHONPATH=$M3/src '--max-model-len 2048' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8001 $S4 --tag smoke-m3'"
-step s4_m4 45m "$WS 8000 '' '--max-model-len 2048' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 $S4 --tag smoke-m4'"
-step s4_compare 5m "$PY benchmarks/s4_mixed_traffic.py --compare smoke-m3,smoke-m4"
+step s4_m3 45m "$WS 8001 PYTHONPATH=$M3/src '--max-model-len 2048' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8001 $S4 --tag smoke-$NAME-m3'"
+step s4_m4 45m "$WS 8000 '' '--max-model-len 2048' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 $S4 --tag smoke-$NAME-m4'"
+step s4_compare 5m "$PY benchmarks/s4_mixed_traffic.py --compare smoke-$NAME-m3,smoke-$NAME-m4"
 S5="--model-dir $M --kv-gb 0.25 --max-model-len 2048 --requests 32 --out-max 256 --batches 1,8 --contexts 256,1024"
-step s5 45m "$PY benchmarks/s5_kv_pressure.py $S5 --fractions 1,0.5,0.25,0.125 --backends torch_ref,flashinfer --tag smoke"
-[[ -n "${DRY_RUN:-}" || -f $OUT/venv_fa.ok ]] && step s5_fa 20m "$PYFA benchmarks/s5_kv_pressure.py $S5 --skip a,b --backends torch_ref,flash_attn --tag smoke-fa"
-step s6 30m "$PY benchmarks/s6_shared_prefixes.py --model-dir $M --prompt-len 1024 --requests 8 --sessions 6 --agent-scale 0.2 --kv-gb 0.5 --tag smoke"
+step s5 45m "$PY benchmarks/s5_kv_pressure.py $S5 --fractions 1,0.5,0.25,0.125 --backends torch_ref,flashinfer --tag smoke-$NAME"
+[[ -n "${DRY_RUN:-}" || -f $OUT/venv_fa.ok ]] && step s5_fa 20m "$PYFA benchmarks/s5_kv_pressure.py $S5 --skip a,b --backends torch_ref,flash_attn --tag smoke-$NAME-fa"
+step s6 30m "$PY benchmarks/s6_shared_prefixes.py --model-dir $M --prompt-len 1024 --requests 8 --sessions 6 --agent-scale 0.2 --kv-gb 0.5 --tag smoke-$NAME"
 
 # --- A6 G2 on a few questions ---------------------------------------------------------------------------------
 step g2_hf 30m "$PY benchmarks/g2_quality.py --model-dir $M --engine hf --ppl-tokens 4096 --gsm8k 5"
