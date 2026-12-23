@@ -127,6 +127,43 @@ def write_csv(path: Path, rows: list[dict]) -> None:
         w.writerows(rows)
 
 
+def plot(pressure: list[dict], prompt_len: int, path: Path) -> None:
+    """Part B's charts; also redraws them from the saved CSV."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        from charts import finish
+    except ImportError:
+        return
+    fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
+    pressure = sorted(pressure, key=lambda r: r["fraction"])
+    names = [f"{r['fraction'] * 100:.3g}%" for r in pressure]
+    decode = [r["decode_s"] for r in pressure]
+    d.bar(names, decode, label="generating (decode)")
+    d.bar(names, [r["prefill_s"] for r in pressure], bottom=decode, label="reading prompts (prefill), redone work included")
+    d.set(xlabel="KV memory (share of the full amount)", ylabel="Total time (seconds)", title="Where the time goes")
+    d.legend()
+    fr = [r["fraction"] for r in pressure]
+    a.plot(fr, [r["output_tok_s"] for r in pressure], marker="o")
+    a.set(xscale="log", xlabel="KV memory (share of the full amount)", ylabel="Total speed (tokens per second)", title="Speed as memory shrinks")
+    b.plot(fr, [r["preemptions"] for r in pressure], marker="o", label="times a request was paused")
+    b.plot(fr, [r["recomputed_tokens"] / max(1, prompt_len) for r in pressure], marker="s",
+           label="work redone (in prompts' worth)")
+    b.set(xscale="log", xlabel="KV memory (share of the full amount)", ylabel="Count", title="Requests paused and restarted")
+    b.legend()
+    c.plot(fr, [r["ttft_p99_s"] * 1e3 for r in pressure], marker="o", label="time to first token, slowest 1%")
+    c.plot(fr, [r["itl_p99_ms"] for r in pressure], marker="s", label="pause between tokens, slowest 1%")
+    c.set(xscale="log", yscale="log", xlabel="KV memory (share of the full amount)", ylabel="Time (ms)", title="Delays as memory shrinks")
+    c.legend()
+    for ax in (a, b, c):
+        ax.set_xticks(fr, names)
+        ax.set_xticks([], minor=True)
+    finish(fig, path)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="S5: KV pressure, contiguous vs paged")
     ap.add_argument("--model-dir", type=Path, required=True)
@@ -231,36 +268,8 @@ def main() -> None:
         if kernels:
             write_csv(RESULTS / f"s5_{tag}_kernels.csv", kernels)
 
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        return
     if pressure:
-        fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
-        names = [f"{r['fraction']:.3g}" for r in pressure]
-        d.bar(names, [r["decode_s"] for r in pressure], label="generating (decode)")
-        d.bar(names, [r["prefill_s"] for r in pressure], bottom=[r["decode_s"] for r in pressure],
-              label="reading prompts (prefill), redone work included")
-        d.set(xlabel="KV memory (share of the full amount)", ylabel="Total time (seconds)", title="Where the time goes")
-        d.legend()
-        fr = [r["fraction"] for r in pressure]
-        a.plot(fr, [r["output_tok_s"] for r in pressure], marker="o")
-        a.set(xscale="log", xlabel="KV memory (share of the full amount)", ylabel="Total speed (tokens per second)", title="Speed as memory shrinks")
-        b.plot(fr, [r["preemptions"] for r in pressure], marker="o", label="times a request was paused")
-        b.plot(fr, [r["recomputed_tokens"] / max(1, args.prompt_len) for r in pressure], marker="s",
-               label="work redone (in prompts' worth)")
-        b.set(xscale="log", xlabel="KV memory (share of the full amount)", ylabel="Count", title="Requests paused and restarted")
-        b.legend()
-        c.plot(fr, [r["ttft_p99_s"] * 1e3 for r in pressure], marker="o", label="time to first token, slowest 1%")
-        c.plot(fr, [r["itl_p99_ms"] for r in pressure], marker="s", label="pause between tokens, slowest 1%")
-        c.set(xscale="log", yscale="log", xlabel="KV memory (share of the full amount)", ylabel="Time (ms)", title="Delays as memory shrinks")
-        c.legend()
-        fig.tight_layout()
-        fig.savefig(RESULTS / f"s5_{tag}.png", dpi=120)
-        print(f"wrote {RESULTS / f's5_{tag}.png'}")
+        plot(pressure, args.prompt_len, RESULTS / f"s5_{tag}.png")
 
 
 if __name__ == "__main__":

@@ -164,6 +164,8 @@ def main() -> None:
 
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+
+        from charts import finish
     except ImportError:
         return
     fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
@@ -184,9 +186,7 @@ def main() -> None:
     for ax in (a, b, d):
         ax.set_xticks(bs, [str(x) for x in bs])
         ax.set_xticks([], minor=True)
-    fig.tight_layout()
-    fig.savefig(out / f"s3_{tag}.png", dpi=120)
-    print(f"wrote {out / f's3_{tag}.png'}")
+    finish(fig, out / f"s3_{tag}.png")
 
 
 if __name__ == "__main__":

@@ -119,41 +119,46 @@ def compare(tags: list[str]) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    from charts import finish
+
     def load(tag):
         with open(RESULTS / f"s4_{tag}.csv") as fh:
             return [{k: (float(v) if v not in ("", None) else None) for k, v in r.items()} for r in csv.DictReader(fh)]
 
-    panels = [("goodput_req_s", "Requests per second that met both targets", None),
-              ("a_ttft_p99_ms", "Long prompts: time to first token, slowest 1% (ms)", SLOS["a"][0]),
-              ("b_ttft_p99_ms", "Short prompts: time to first token, slowest 1% (ms)", SLOS["b"][0]),
-              ("b_itl_p99_ms", "Short prompts: longest pauses between tokens (ms)", None),
-              ("a_tpot_p99_ms", "Long prompts: time per token, slowest 1% (ms)", SLOS["a"][1]),
-              ("b_tpot_p99_ms", "Short prompts: time per token, slowest 1% (ms)", SLOS["b"][1])]
+    # (column, title, y label, target in the plotted unit, factor from the column's unit to the plotted one)
+    ttft, tpot = "Time to first token, slowest 1% (seconds)", "Time per token, slowest 1% (ms)"
+    panels = [("goodput_req_s", "Requests that met both targets", "Requests per second", None, 1),
+              ("a_ttft_p99_ms", "Long prompts: wait for the first token", ttft, SLOS["a"][0], 1e-3),
+              ("b_ttft_p99_ms", "Short prompts: wait for the first token", ttft, SLOS["b"][0], 1e-3),
+              ("b_itl_p99_ms", "Short prompts: pauses while generating", "Pause between tokens, slowest 1% (ms)", None, 1),
+              ("a_tpot_p99_ms", "Long prompts: generating speed", tpot, SLOS["a"][1] * 1e3, 1),
+              ("b_tpot_p99_ms", "Short prompts: generating speed", tpot, SLOS["b"][1] * 1e3, 1)]
     runs = {tag: load(tag) for tag in tags}
     one_rate = all(len(rows) == 1 for rows in runs.values())  # a line needs several rates; one rate gets bars
-    fig, axes = plt.subplots(2, 3, figsize=(15, 8))
-    for ax, (key, label, slo) in zip(axes.flat, panels):
-        print(f"  {label}: " + "   ".join(
+    fig, axes = plt.subplots(2, 3, figsize=(16, 9.5))
+    for ax, (key, label, unit, slo, factor) in zip(axes.flat, panels):
+        print(f"  {label} ({key}): " + "   ".join(
             f"{tag} " + ", ".join("-" if r.get(key) is None else f"{r[key]:.2f}@{r['rate']:g}/s" for r in rows)
             for tag, rows in runs.items()))
         for tag, rows in runs.items():
-            pts = [(r["rate"], r[key]) for r in rows if r.get(key) is not None]
+            pts = [(r["rate"], r[key] * factor) for r in rows if r.get(key) is not None]
             if one_rate and pts:
-                ax.bar_label(ax.bar(plain(tag), pts[0][1], width=0.5), fmt="%.2f" if slo is None else "%.0f")
+                ax.bar_label(ax.bar(plain(tag), pts[0][1], width=0.5), fmt="%.2f" if key == "goodput_req_s" else "%.0f")
             elif pts:
                 ax.plot(*zip(*pts), marker="o", label=plain(tag))
-        ax.set(ylabel=label, xlabel=f"{next(iter(runs.values()))[0]['rate']:g} request(s) arriving per second" if one_rate
-               else "Requests arriving per second")
+        ax.set(title=label, ylabel=unit, xlabel="" if one_rate else "Requests arriving per second")
+        if one_rate:
+            ax.margins(x=0.25, y=0.12)
         if slo is not None:
-            ax.axhline(slo * 1e3, color="gray", linestyle=":", label="target")
+            ax.axhline(slo, color="gray", linestyle=":", label=f"target: {slo:g} {'s' if factor < 1 else 'ms'} or less")
         if not one_rate and key.endswith("_ms"):
             ax.set_yscale("log")
         if ax.get_legend_handles_labels()[0]:
             ax.legend()
-    fig.tight_layout()
+    if one_rate:
+        fig.suptitle(f"Same requests, {next(iter(runs.values()))[0]['rate']:g} arriving per second on average")
     out = RESULTS / f"s4_{'_vs_'.join(tags)}.png"
-    fig.savefig(out, dpi=120)
-    print(f"wrote {out}")
+    finish(fig, out)
 
     # Where a request's time goes: mean queue, prefill and decode per class, one bar per engine and rate.
     if not all(r.get("a_queue_ms") is not None and r.get("b_queue_ms") is not None for rows in runs.values() for r in rows):
@@ -172,10 +177,7 @@ def compare(tags: list[str]) -> None:
                 f"{stage} {r[f'{cls}_{stage}_ms']:.0f} ms" for stage in ("queue", "prefill", "decode")))
         ax.set(ylabel="Average time per request (seconds)", title=title)
         ax.legend()
-    fig.tight_layout()
-    out = out.with_name(out.stem + "_stages.png")
-    fig.savefig(out, dpi=120)
-    print(f"wrote {out}")
+    finish(fig, out.with_name(out.stem + "_stages.png"))
 
 
 def main() -> None:

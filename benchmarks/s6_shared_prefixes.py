@@ -156,6 +156,8 @@ def main() -> None:
 
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+
+        from charts import finish
     except ImportError:
         return
     fig, (a, b, c) = plt.subplots(1, 3, figsize=(17, 4.2))
@@ -164,6 +166,7 @@ def main() -> None:
         a.plot(fr, [r["ttft_off_ms"] for r in rows_a], marker="o", label="without prefix cache")
         a.plot(fr, [r["ttft_on_ms"] for r in rows_a], marker="o", label="with prefix cache")
         a.plot(fr, [rows_a[0]["ttft_off_ms"] * (1 - f) for f in fr], linestyle="--", color="gray", label="best possible")
+        a.set_xticks(fr, [f"{f:.0%}" for f in fr])
         a.set(xlabel="Share of the prompt that repeats", ylabel="Time to first token (ms)", title="Prompts that share a beginning")
         a.legend()
     if rows_b:
@@ -177,9 +180,7 @@ def main() -> None:
         c.bar(["Without prefix cache", "With prefix cache"], tot["decode_ms"], bottom=tot["ttft_ms"], width=0.5, label="generating (decode)")
         c.set(ylabel="Total time, all turns (seconds)", title="Agent conversations: where the time goes")
         c.legend()
-    fig.tight_layout()
-    fig.savefig(RESULTS / f"s6_{tag}.png", dpi=120)
-    print(f"wrote {RESULTS / f's6_{tag}.png'}")
+    finish(fig, RESULTS / f"s6_{tag}.png")
 
 
 if __name__ == "__main__":

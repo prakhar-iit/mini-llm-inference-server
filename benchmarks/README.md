@@ -23,6 +23,7 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `client.py` | Open-loop client for any OpenAI-compatible server: gamma arrivals, per-token timestamps, sessions, SLO summary |
 | `s0_no_cache.py` … `s6_shared_prefixes.py` | Study scripts (S0–S6); each docstring has the full and the smoke command (g6.xlarge) |
 | `ladder.py` | The same requests through every engine, `m0` to `m6` (each from its tag), plus FlashInfer: what each milestone adds on one workload |
+| `charts.py` | Shared chart finish: legends under the plot, plain numbers on the axes |
 | `report.py`, `report_template.html` | One interactive HTML report from a run's result files, with the written findings from a JSON file |
 | `g2_quality.py` | G2 quality gate (perplexity + GSM8K) with baseline save/check |
 

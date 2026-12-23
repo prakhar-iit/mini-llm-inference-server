@@ -164,7 +164,11 @@ def plot(rows: list[dict], title: str, path: Path) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    names = [f"{r['adds'].lstrip('+ ').capitalize()}\n({r['engine'][:2].upper()})" for r in rows]
+    from charts import finish
+
+    words = {"m0": "No KV\ncache", "m1": "KV\ncache", "m2": "Server\nengine", "m3": "Static\nbatching",
+             "m4": "Continuous\nbatching", "m5": "Paged KV\nmemory", "m6": "Prefix\ncache", "m6fi": "FlashInfer\nkernel"}
+    names = [f"{words[r['engine']]}\n({r['engine'][:2].upper()})" for r in rows]
     fig, axes = plt.subplots(2, 2, figsize=(17, 9))
     a, b, c, d = axes.flat
     a.bar_label(a.bar(names, [r["tok_s"] for r in rows], color="tab:blue"),
@@ -180,11 +184,9 @@ def plot(rows: list[dict], title: str, path: Path) -> None:
     d.bar_label(d.bar(names, [r["tpot_mean_ms"] for r in rows], color="tab:red"), fmt="%.0f")
     d.set(ylabel="Average time per token (ms)", title="Speed one user sees after the first token")
     for ax in axes.flat:
-        ax.tick_params(axis="x", labelsize=7.5)
+        ax.tick_params(axis="x", labelsize=9)
     fig.suptitle(title)
-    fig.tight_layout()
-    fig.savefig(path, dpi=120)
-    print(f"wrote {path}")
+    finish(fig, path)
 
 
 def main() -> None:

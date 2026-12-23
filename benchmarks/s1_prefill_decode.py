@@ -167,6 +167,8 @@ def main() -> None:
 
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+
+        from charts import finish
     except ImportError:
         return
     pre = [r for r in rows if r["sweep"] == "prefill"]
@@ -188,13 +190,10 @@ def main() -> None:
         axes[2].semilogx([r["tokens"] for r in pre], [r["achieved_tflops"] for r in pre], marker="o")
         axes[2].set(xlabel="Prompt length (tokens)", ylabel="Trillion operations per second", title="Prefill throughput (no --gpu peak)")
     for ax in (axes[0], axes[2]):  # label the measured prompt lengths, not matplotlib's crowded log ticks
-        ax.set_xticks([r["tokens"] for r in pre], [str(r["tokens"]) for r in pre], rotation=45)
+        ax.set_xticks([r["tokens"] for r in pre], [str(r["tokens"]) for r in pre])
         ax.set_xticks([], minor=True)
     fig.suptitle(f"Study S1: reading vs generating, with a KV cache ({args.model_dir.name} on {info.name})")
-    fig.tight_layout()
-    png_path = out_dir / f"s1_{tag}.png"
-    fig.savefig(png_path, dpi=120)
-    print(f"wrote {png_path}")
+    finish(fig, out_dir / f"s1_{tag}.png")
 
 
 if __name__ == "__main__":

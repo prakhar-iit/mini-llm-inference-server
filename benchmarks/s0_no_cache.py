@@ -121,6 +121,8 @@ def main() -> None:
 
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
+
+        from charts import finish
     except ImportError:
         return
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4))
@@ -129,10 +131,7 @@ def main() -> None:
     b.plot(range(1, len(cumulative) + 1), cumulative)
     b.set(xlabel="Tokens generated", ylabel="Total time (seconds)", title="Total time to generate an answer")
     fig.suptitle(f"Study S0: generating without a KV cache ({name} on {info.name})")
-    fig.tight_layout()
-    png_path = out_dir / f"s0_{tag}.png"
-    fig.savefig(png_path, dpi=120)
-    print(f"wrote {png_path}")
+    finish(fig, out_dir / f"s0_{tag}.png")
 
 
 if __name__ == "__main__":
