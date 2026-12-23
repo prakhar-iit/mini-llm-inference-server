@@ -20,7 +20,7 @@ const UNITS = [
 {id:"3",key:"unit-3",title:"Multi-node and cluster caching",short:"EFA, N1–N4, P1–P4",
  goal:"Cross the node boundary, where bandwidth drops by about 10×, and build prompt caching that works across the cluster.",
  outcome:"The TP-inside / replicas-across rule confirmed or broken with numbers, a measured fetch-vs-recompute crossover, and a cluster KV cache with agent prefetch.",
- facts:[["Model","Llama-3.3-70B"],["Hardware","2× g6.12xlarge, 8× L4 (N1), then 2× p5.48xlarge over EFA"],["Cache layers","engine → node tiers → cluster → product"],["Status","Planned"]]},
+ facts:[["Model","Llama-3.3-70B"],["Hardware","3× g6.12xlarge, 12× L4 (N1), then 2× p5.48xlarge over EFA"],["Cache layers","engine → node tiers → cluster → product"],["Status","Planned"]]},
 {id:"4",key:"unit-4",title:"Production stacks",short:"llm-d / Dynamo, cost",
  goal:"Check the home-built system against production tooling and real prices.",
  outcome:"A gap analysis against vLLM + llm-d or Dynamo on EKS, and cost per 1,000 papers self-hosted vs Bedrock, with the break-even utilisation.",
@@ -50,7 +50,7 @@ const ORIENTATION = `
 <p><b>One measurement GPU per chain of studies</b> (decision 25). Bandwidth sets decode time and compute sets prefill time, so a GPU change moves every number. Each chain (S0→S11, then Phases 2–4) stays on one chip, the H100. When the GPU must change, remeasure the baseline on the new one and report MBU and MFU next to the milliseconds; those carry across GPUs.</p>
 <div class="tbl"><table><thead><tr><th>Tier</th><th>Instance</th><th>Used for</th></tr></thead><tbody>
 <tr><td>Development</td><td>g6.xlarge (1× L4 24 GB)</td><td>pytest, CUDA path, kernel integration, smoke runs on Llama-3.1-8B. No study numbers: the 8B's ~54 ms decode floor is above the TPOT SLO</td></tr>
-<tr><td>Multi-GPU correctness</td><td>g6.12xlarge (4× L4, PCIe)</td><td>D1–D3 correctness, N1 (two machines, 70B), Moonlight-16B (Phase 5)</td></tr>
+<tr><td>Multi-GPU correctness</td><td>g6.12xlarge (4× L4, PCIe)</td><td>D1–D3 correctness, N1 (three machines, 70B), Moonlight-16B (Phase 5)</td></tr>
 <tr><td>Phase 1 official</td><td>p5.4xlarge (1× H100 80 GB), $6.88/h</td><td>S0–S11 on Llama-3.1-8B</td></tr>
 <tr><td>Phases 2–4</td><td>p5.48xlarge (8× H100, NVLink, EFA)</td><td>D1–D5, N2–N4 and P1–P3 (2 nodes), EKS and the cost study</td></tr>
 <tr><td>Capstone</td><td>p5en (8× H200)</td><td>Kimi K2 (K0, K6, K7); 2× p5 only for cross-node EP</td></tr>

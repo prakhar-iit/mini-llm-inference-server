@@ -368,7 +368,7 @@ const UNITS = [
 {id:"3",key:"unit-3",title:"Multi-node and cluster caching",short:"EFA, N1–N4, P1–P4",
  goal:"Cross the node boundary, where bandwidth drops by about 10×, and build prompt caching that works across the cluster.",
  outcome:"The TP-inside / replicas-across rule confirmed or broken with numbers, a measured fetch-vs-recompute crossover, and a cluster KV cache with agent prefetch.",
- facts:[["Model","Llama-3.3-70B"],["Hardware","2× g6.12xlarge, 8× L4 (N1), then 2× p5.48xlarge over EFA"],["Cache layers","engine → node tiers → cluster → product"],["Status","Planned"]]},
+ facts:[["Model","Llama-3.3-70B"],["Hardware","3× g6.12xlarge, 12× L4 (N1), then 2× p5.48xlarge over EFA"],["Cache layers","engine → node tiers → cluster → product"],["Status","Planned"]]},
 {id:"4",key:"unit-4",title:"Production stacks",short:"llm-d / Dynamo, cost",
  goal:"Check the home-built system against production tooling and real prices.",
  outcome:"A gap analysis against vLLM + llm-d or Dynamo on EKS, and cost per 1,000 papers self-hosted vs Bedrock, with the break-even utilisation.",
@@ -398,7 +398,7 @@ const ORIENTATION = `
 <p><b>One measurement GPU per chain of studies</b> (decision 25). Bandwidth sets decode time and compute sets prefill time, so a GPU change moves every number. Each chain (S0→S11, then Phases 2–4) stays on one chip, the H100. When the GPU must change, remeasure the baseline on the new one and report MBU and MFU next to the milliseconds; those carry across GPUs.</p>
 <div class="tbl"><table><thead><tr><th>Tier</th><th>Instance</th><th>Used for</th></tr></thead><tbody>
 <tr><td>Development</td><td>g6.xlarge (1× L4 24 GB)</td><td>pytest, CUDA path, kernel integration, smoke runs on Llama-3.1-8B. No study numbers: the 8B's ~54 ms decode floor is above the TPOT SLO</td></tr>
-<tr><td>Multi-GPU correctness</td><td>g6.12xlarge (4× L4, PCIe)</td><td>D1–D3 correctness, N1 (two machines, 70B), Moonlight-16B (Phase 5)</td></tr>
+<tr><td>Multi-GPU correctness</td><td>g6.12xlarge (4× L4, PCIe)</td><td>D1–D3 correctness, N1 (three machines, 70B), Moonlight-16B (Phase 5)</td></tr>
 <tr><td>Phase 1 official</td><td>p5.4xlarge (1× H100 80 GB), $6.88/h</td><td>S0–S11 on Llama-3.1-8B</td></tr>
 <tr><td>Phases 2–4</td><td>p5.48xlarge (8× H100, NVLink, EFA)</td><td>D1–D5, N2–N4 and P1–P3 (2 nodes), EKS and the cost study</td></tr>
 <tr><td>Capstone</td><td>p5en (8× H200)</td><td>Kimi K2 (K0, K6, K7); 2× p5 only for cross-node EP</td></tr>
@@ -615,7 +615,7 @@ learn:"A release is a set of passed gates plus measured, explained numbers.",
 next:"Unit 1b: chunked prefill, CUDA graphs, quantization, speculative decoding.",
 check:["Which tests rerun at every later milestone?"]});
 D({unit:"0",n:"25",title:"Measurement hardware per experiment",status:"decided",
-choice:"One measurement GPU per chain of studies. L4 (g6.xlarge, $0.80/h) for development, tests and smoke runs (no study numbers); g6.12xlarge (4× L4) for multi-GPU correctness, and two of them for N1's 70B learning run; 1× H100 (p5.4xlarge, $6.88/h) for Phase 1 official S0–S11; 8× H100 (p5.48xlarge) for Phases 2–4; p5en (8× H200) for Kimi K2. When the GPU changes, remeasure the baseline and report MBU/MFU next to the milliseconds.",
+choice:"One measurement GPU per chain of studies. L4 (g6.xlarge, $0.80/h) for development, tests and smoke runs (no study numbers); g6.12xlarge (4× L4) for multi-GPU correctness, and three of them for N1's 70B learning run; 1× H100 (p5.4xlarge, $6.88/h) for Phase 1 official S0–S11; 8× H100 (p5.48xlarge) for Phases 2–4; p5en (8× H200) for Kimi K2. When the GPU changes, remeasure the baseline and report MBU/MFU next to the milliseconds.",
 why:"Bandwidth sets decode time and compute sets prefill time, so a GPU change moves every number. Keeping one chip, the H100, from Phase 1 to Phase 4 means each gain comes from the code. The single-H100 p5.4xlarge is the cheapest official GPU and has FP8 for S9a."});
 
 D({unit:"0",n:"20 (partial), 21",title:"Budget and AWS access before the first instance",status:"open",
@@ -736,7 +736,7 @@ next:"Pipeline stages; then replicas and routing.",
 check:["Why two all-reduces per layer rather than one?"]});
 
 D({unit:"2",n:"13",title:"Pipeline-parallelism gap",status:"decided",
-choice:"Build D1b (2-stage PP) in the mini server, before N1's two-machine session. vLLM runs the same layouts for comparison. Settled by decision 26.",why:"Building it is how you learn it, and the 70B in bf16 can't run on two 4-GPU machines without a layout that spans them."});
+choice:"Build D1b (PP with any number of stages) in the mini server, before N1's three-machine session. vLLM runs the same layouts for comparison. Settled by decision 26.",why:"Building it is how you learn it, and the 70B in bf16 can't run on several 4-GPU machines without a layout that spans them."});
 
 M({unit:"2",id:"m15",n:15,title:"Pipeline parallelism",tags:["D1b"],status:"planned",
 obj:["Split layers into stages","Predict the bubble fraction"],
@@ -833,14 +833,14 @@ D({unit:"3",n:"20 (full)",title:"AWS access for P-instances",status:"open",
 choice:"Before booking: P-instance vCPU quota (often 0 by default), Capacity Blocks for 2 nodes, a cluster placement group in one AZ, an EFA-enabled AMI, and a Budgets alarm.",why:"Multi-node work fails silently without the second node actually being available."});
 
 M({unit:"3",id:"m20",n:20,title:"Interconnects and multi-node mechanics",tags:["N1","70B"],status:"planned",
-obj:["Compare NVLink, PCIe and EFA bandwidth","Launch a 70B model across two machines","Choose between TP and PP, and watch cross-node TP crawl"],
+obj:["Compare NVLink, PCIe and EFA bandwidth","Launch a 70B model across three machines","Choose between TP and PP, and watch cross-node TP crawl"],
 lesson:`<p>Inside a node, GPUs talk over NVLink at ~900 GB/s each. Between nodes, AWS EFA gives ~50 GB/s per node on p4d and ~400 GB/s on p5: an order of magnitude less. Design rules that hold inside a box break across boxes.</p>
-<p>N1 learns the mechanics on two g6.12xlarge machines (8 L4s) over the ordinary network. Llama 70B in bf16 is about 141 GB, too big for one 96 GB machine, so the second is really needed. It runs with TP=4 inside each machine and PP=2 between them, then with a deliberately bad TP=8 across both. The 8B on one machine comes first, as the baseline.</p>`,
+<p>N1 learns the mechanics on three g6.12xlarge machines (12 L4s) over the ordinary network. Llama 70B in bf16 is about 141 GB, too big for one 96 GB machine, so more than one is really needed. Two would hold the weights with little room left; the third gives about 4× the KV cache. It runs with TP=4 inside each machine and PP=3 between them, then with a deliberately bad TP=8 across two of them. The 8B on one machine comes first, as the baseline.</p>`,
 formula:`all-reduce time ≈ 2 × bytes × (n−1)/n ÷ link bandwidth + latency × steps`,
 example:`<b>Rule of thumb</b>Tensor parallelism inside a node; pipeline parallelism, replicas or P/D disaggregation across nodes.`,
-predict:["NCCL all-reduce bandwidth over TCP between two cheap instances.","Prefill time of a 2,048-token prompt on the 70B: TP=4 × PP=2 vs TP=8 across both machines.","Which is faster per token: the 70B in FP8 on one machine, or in bf16 on two?"],
-lab:{name:"N1 · Llama 70B on two 4-GPU L4 machines",why:"Learn launch, NCCL tuning and failure modes before paying p5 rates.",
-spec:[["Instance","2× g6.12xlarge (4× L4 each), 40 Gbps, same placement group"],["Model","Llama-3.1-8B first, then Llama-3.3-70B in bf16 and FP8"],["Engine","Our engine and vLLM, on the same layouts"],["Layouts","TP=4 × PP=2, TP=8, PP=8; FP8 with TP=4 on one machine"],["Plan","docs/studies/N1-70b-on-two-l4-nodes.md"]],
+predict:["NCCL all-reduce bandwidth over TCP between cheap instances.","Prefill time of a 2,048-token prompt on the 70B: TP=4 × PP=3 vs TP=8 across two machines.","Which is faster per token: the 70B in FP8 on one machine, or in bf16 on three?"],
+lab:{name:"N1 · Llama 70B on three 4-GPU L4 machines",why:"Learn launch, NCCL tuning and failure modes before paying p5 rates.",
+spec:[["Instance","3× g6.12xlarge (4× L4 each), 40 Gbps, same placement group"],["Model","Llama-3.1-8B first, then Llama-3.3-70B in bf16 and FP8"],["Engine","Our engine and vLLM, on the same layouts"],["Layouts","TP=4 × PP=3, TP=8 on two machines, PP=12; FP8 with TP=4 on one machine"],["Plan","docs/studies/N1-70b-on-three-l4-nodes.md"]],
 metrics:[["All-reduce bus bandwidth",""],["TTFT and TPOT per layout",""],["Network bytes per second",""]],
 expected:"TP inside a machine with PP between them wins; TP across machines is much slower because every layer waits for the network."},
 learn:"Bandwidth sets the parallelism layout.",next:"The same question on EFA with a 70B model (N2).",check:["Why does TP stop at the node boundary?"]});
