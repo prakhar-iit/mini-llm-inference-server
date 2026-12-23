@@ -65,7 +65,7 @@ def run_loop(model, reqs, generate, device) -> dict:
         prefill, decode = prefill + first - start, decode + end - first
         rows.append((start - t0, first - t0, end - t0, r["output"]))
     return {"wall_s": rows[-1][2] / 1e9, "prefill_s": prefill / 1e9, "decode_s": decode / 1e9, "running": 1.0,
-            "rows": rows, "preemptions": 0}
+            "rows": rows, "preemptions": 0, "decode_steps": sum(r["output"] - 1 for r in reqs), "cached_tokens": 0}
 
 
 def run_core(model, reqs, tag: str, args) -> dict:
@@ -103,7 +103,8 @@ def run_core(model, reqs, tag: str, args) -> dict:
     dec = [r for r in log if not r.prefill_tokens]
     return {"wall_s": wall, "prefill_s": sum(r.duration_ns for r in log if r.prefill_tokens) / 1e9,
             "decode_s": sum(r.duration_ns for r in dec) / 1e9, "running": statistics.fmean(r.num_seqs for r in dec),
-            "rows": rows, "preemptions": sum(getattr(r, "num_preempted", 0) for r in log)}
+            "rows": rows, "preemptions": sum(getattr(r, "num_preempted", 0) for r in log), "decode_steps": len(dec),
+            "cached_tokens": max(0, sum(len(r["prompt"]) for r in reqs) - sum(r.prefill_tokens for r in log))}
 
 
 def child(args) -> None:
@@ -155,7 +156,8 @@ def summarize(engine: str, r: dict) -> dict:
     return {"engine": engine, "adds": ADDS[engine], "tok_s": tokens / r["wall_s"], "wall_s": r["wall_s"],
             "prefill_s": r["prefill_s"], "decode_s": r["decode_s"], "mean_running": r["running"],
             "ttft_mean_ms": statistics.fmean(ttft), "ttft_max_ms": max(ttft),
-            "tpot_mean_ms": statistics.fmean(tpot), "preemptions": r["preemptions"], "output_tokens": tokens}
+            "tpot_mean_ms": statistics.fmean(tpot), "preemptions": r["preemptions"], "output_tokens": tokens,
+            "decode_steps": r["decode_steps"], "cached_tokens": r["cached_tokens"]}
 
 
 def plot(rows: list[dict], title: str, path: Path) -> None:
@@ -165,10 +167,9 @@ def plot(rows: list[dict], title: str, path: Path) -> None:
     import matplotlib.pyplot as plt
 
     from charts import finish
+    from names import ENGINES
 
-    words = {"m0": "No KV\ncache", "m1": "KV\ncache", "m2": "Server\nengine", "m3": "Static\nbatching",
-             "m4": "Continuous\nbatching", "m5": "Paged KV\nmemory", "m6": "Prefix\ncache", "m6fi": "FlashInfer\nkernel"}
-    names = [f"{words[r['engine']]}\n({r['engine'][:2].upper()})" for r in rows]
+    names = [f"{ENGINES[r['engine']].replace(' ', chr(10), 1)}\n({r['engine'][:2].upper()})" for r in rows]
     fig, axes = plt.subplots(2, 2, figsize=(17, 9))
     a, b, c, d = axes.flat
     a.bar_label(a.bar(names, [r["tok_s"] for r in rows], color="tab:blue"),

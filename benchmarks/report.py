@@ -4,7 +4,7 @@ Charts and metric tables are computed here from the CSVs. The words (questions, 
 learnings) come from a JSON file, because they need someone to read the results: {"title", "headline", "intro",
 "caveat", "next": [...], "S0": {"title", "setup", "questions", "worked", "didnt", "findings", "learnings"}, ...}.
 
-    python benchmarks/report.py --results results/session_a --tag smoke-Llama-3.2-3B \
+    python benchmarks/report.py --results results/session_a --tag smoke-Llama-3.2-3B --model Llama-3.2-3B --gpu l4 \
         --text results/session_a/report_text.json --out results/session_a/report.html
 """
 
@@ -15,6 +15,9 @@ import csv
 import json
 import statistics
 from pathlib import Path
+
+from gpu_use import GPUS, SHAPES, Cost, log, phases
+from names import ENGINES, STUDIES
 
 
 def read(path: Path) -> list[dict]:
@@ -43,7 +46,31 @@ def view(label, x, labels, series, unit, type="bar", **kw) -> dict:
             "series": [{"name": n, "values": v} for n, v in series], **kw}
 
 
-def build(res: Path, tag: str, words: dict) -> dict:
+def gpu_charts(study: str, uses: list[dict], logs: list[tuple[str, dict]]) -> list[dict]:
+    """The GPU chart of one study: compute and bandwidth by phase, then the once-per-second log if there is one."""
+    mine = [r for r in uses if r["study"] == study]
+    cases = list(dict.fromkeys(r["case"] for r in mine))
+    views = []
+    for key, name in (("compute", "Compute used"), ("bandwidth", "Memory bandwidth used")):
+        got = {(r["case"], r["phase"]): r[key] for r in mine if r[key] is not None}
+        series = [(label, [None if (c, ph) not in got else got[c, ph] * 100 for c in cases])
+                  for ph, label in (("prefill", "reading prompts (prefill)"), ("decode", "generating (decode)"))
+                  if any((c, ph) in got for c in cases)]
+        if series:
+            labels = [f"{c[:2].upper()}{' fast' if c == 'm6fi' else ''}\n{ENGINES[c]}" if c in ENGINES else c.replace(", ", "\n", 1) for c in cases]
+            views.append(view(name, "engine" if study == "M" else "test", labels, series, "% of the GPU's peak",
+                              colors=[int(s[0].startswith("generating")) for s in series],
+                              note=("Generating (decode) only. " if len(series) == 1 and series[0][0].startswith("gen") else "")
+                              + "Share of the GPU's top speed, calculated from the saved timings; estimates where requests overlap. "
+                                "A missing bar was not measured."))
+    for name, g_ in logs:
+        for key, label, unit in (("busy", "GPU busy", "% of the time"), ("power", "Power", "watts"), ("memory", "Memory", "GB")):
+            views.append(view(f"{label} over time{name}", "seconds since the start", g_["seconds"], [(label, g_[key])], unit, "line",
+                              note=f"Average {g_['busy_mean']:.0f}% busy and {g_['power_mean']:.0f} W; peak memory {g_['memory_peak']:.1f} GB."))
+    return [{"title": "How much of the GPU each phase uses", "views": views}] if views else []
+
+
+def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     f = lambda study, suffix="": res / f"{study}_{tag}{suffix}.csv"  # noqa: E731
     col = lambda rows, k, m=1.0: [None if r.get(k) is None else r[k] * m for r in rows]  # noqa: E731
     out = {}
@@ -157,29 +184,37 @@ def build(res: Path, tag: str, words: dict) -> dict:
                        ["Agent turns: total decode", g(tot["decode_ms"][0], " s"), g(tot["decode_ms"][1], " s"), times(*tot["decode_ms"])]]}}
 
     lad = read(f("ladder"))
-    names = [f"{r['engine'].upper().replace('FI', ' fast')}\n{r['adds'].lstrip('+ ')}" for r in lad]
+    names = [f"{r['engine'][:2].upper()}{' fast' if r['engine'] == 'm6fi' else ''}\n{ENGINES[r['engine']]}" for r in lad]
     hero = {"title": f"The same {words.get('ladder_requests', 100)} requests through every engine", "views": [
         view("Output speed", "engine", names, [("speed", col(lad, "tok_s"))], "tokens/s"),
         view("Prefill vs decode", "engine", names, [("reading prompts (prefill)", col(lad, "prefill_s")), ("generating (decode)", col(lad, "decode_s"))], "s", "stack"),
         view("Time to first token", "engine", names, [("average time to first token (TTFT)", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
         view("Time per token", "engine", names, [("average time per token (TPOT)", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")]}
-    gains = {"gain": True, "head": ["Engine", "Adds", "Speed", "Average time to first token", "Average time per token", "vs previous", "vs M0"],
+    gains = {"gain": True, "head": ["Engine", "Name", "Speed", "Average time to first token", "Average time per token", "vs previous", "vs M0"],
              "rows": [[n.split("\n")[0], n.split("\n")[1], g(r["tok_s"], " tok/s"), g(r["ttft_mean_ms"] / 1e3, " s"), g(r["tpot_mean_ms"], " ms"),
                        f"{r['tok_s'] / lad[i - 1]['tok_s']:.2f}×" if i else "–", f"{r['tok_s'] / lad[0]['tok_s']:.1f}×"]
                       for i, (n, r) in enumerate(zip(names, lad))]}
-    studies = [{"id": k.lower(), "nav": k, **words[k], **out[k]} for k in out]
-    return {**{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "gains": gains, "studies": studies, "top": top}
+    uses = phases(res, tag, Cost(model, gpu))
+    steps = {"S0": ["s0"], "S1": ["s1"], "S2": ["s2"], "S3": ["s3"], "S4": ["s4_m3", "s4_m4"], "S5": ["s5"], "S6": ["s6"], "M": ["ladder"]}
+    run = next(iter(res.glob(f"smoke_a/*{model}")), res)
+    logs = {k: [(f", {n.split('_')[1].upper()}" if len(v) > 1 else "", x) for n in v if (x := log(run / f"{n}.gpu.csv"))] for k, v in steps.items()}
+    for k in out:
+        out[k]["charts"] += gpu_charts(k, uses, logs[k])
+    studies = [{"id": k.lower(), "nav": f"{k} {STUDIES[k]}", **words[k], **out[k], "title": f"{k}: {STUDIES[k]}"} for k in out]
+    return {"heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "gains": gains, "studies": studies, "top": top}
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Interactive HTML report from a run's results")
     p.add_argument("--results", type=Path, required=True)
     p.add_argument("--tag", required=True)
+    p.add_argument("--model", choices=sorted(SHAPES), required=True)
+    p.add_argument("--gpu", choices=sorted(GPUS), required=True)
     p.add_argument("--text", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     words = json.loads(args.text.read_text())
-    data = json.dumps(build(args.results, args.tag, words), ensure_ascii=False).replace("</", "<\\/")
+    data = json.dumps(build(args.results, args.tag, words, args.model, args.gpu), ensure_ascii=False).replace("</", "<\\/")
     page = Path(__file__).with_name("report_template.html").read_text()
     args.out.write_text(page.replace("__TITLE__", words["title"]).replace("__DATA__", data))
     print(f"wrote {args.out} ({args.out.stat().st_size // 1024} KB)")

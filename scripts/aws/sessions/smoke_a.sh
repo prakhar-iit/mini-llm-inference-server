@@ -28,8 +28,13 @@ step() {  # step <name> <timeout> <command string>
   if [[ -f "$OUT/$name.ok" ]]; then echo "== $name: passed earlier, skipped"; return 0; fi
   echo "== $name: started $(date +%H:%M:%S)"
   : >"$OUT/$name.log"
+  # GPU busy %, memory-controller busy %, memory (MiB) and power (W) once per second, for the report
+  nvidia-smi --query-gpu=timestamp,utilization.gpu,utilization.memory,memory.used,power.draw \
+    --format=csv,noheader,nounits -lms 1000 >"$OUT/$name.gpu.csv" 2>/dev/null &
+  local logger=$!
   timeout --kill-after=30 "$limit" bash -o pipefail -c "$cmd" >>"$OUT/$name.log" 2>&1
   rc=$?
+  kill "$logger" 2>/dev/null; wait "$logger" 2>/dev/null
   if [[ $rc -eq 0 ]]; then
     touch "$OUT/$name.ok"; echo "PASS $name $((SECONDS - t0))s" | tee -a "$OUT/summary.txt"
   else

@@ -1,4 +1,4 @@
-# S3 — Batch-size sweep and the cost of static batching
+# S3 — Batch size, and the cost of static batching
 
 **Milestone:** M3 · **Compared against:** git tag `m2` (one request at a time) · **Date:**
 

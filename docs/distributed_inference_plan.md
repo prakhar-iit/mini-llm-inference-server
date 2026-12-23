@@ -274,8 +274,8 @@ benchmark client, observability). They shape the whole codebase.
 
 | # | Build | Tests added | Study on own engine | Prediction to check | What it teaches |
 |---|---|---|---|---|---|
-| M2 | OpenAI-compatible server, streaming, request queue. **Benchmark harness** (own client for A, B and C, cross-checked against `vllm bench serve`; decision 5), per-request timeline, engine step log, Prometheus metrics (decision 6) | G0 through the API, **R1** | **S2 Overhead and queueing:** client vs engine-internal TTFT broken down per the overhead accounting; Poisson arrivals at rising rate, one request at a time | Fixed overhead of a few ms. Latency hockey-sticks once the arrival rate passes 1 ÷ service time | Queueing theory; why serving one at a time wastes the GPU |
-| M3 | Static batching | **G1a**, **G1b** | **S3 Batch-size sweep** 1 → 64 on B, then mixed lengths | Throughput near-linear in batch while memory-bound (ITL nearly flat), knee where arithmetic intensity reaches the balance point. On mixed lengths, short requests wait for the longest | Batching uses idle compute; the head-of-line problem |
+| M2 | OpenAI-compatible server, streaming, request queue. **Benchmark harness** (own client for A, B and C, cross-checked against `vllm bench serve`; decision 5), per-request timeline, engine step log, Prometheus metrics (decision 6) | G0 through the API, **R1** | **S2 Server overhead and queueing:** client vs engine-internal TTFT broken down per the overhead accounting; Poisson arrivals at rising rate, one request at a time | Fixed overhead of a few ms. Latency hockey-sticks once the arrival rate passes 1 ÷ service time | Queueing theory; why serving one at a time wastes the GPU |
+| M3 | Static batching | **G1a**, **G1b** | **S3 Batch size** 1 → 64 on B, then mixed lengths | Throughput near-linear in batch while memory-bound (ITL nearly flat), knee where arithmetic intensity reaches the balance point. On mixed lengths, short requests wait for the longest | Batching uses idle compute; the head-of-line problem |
 
 ⚑ **Decision 9 before M4** (scheduler policy).
 
@@ -287,7 +287,7 @@ benchmark client, observability). They shape the whole codebase.
 
 | # | Build | Tests added | Study on own engine | Prediction to check | What it teaches |
 |---|---|---|---|---|---|
-| M5a | Paged KV cache + block manager + eviction by recompute, on the torch reference backend (gathers through the block table); ragged per-step batches | **R3** | **S5 KV pressure:** max concurrency at fixed memory, contiguous (reserve max_len) vs paged; shrink memory until preemptions start | Contiguous wastes most reserved KV memory; paged waste under ~5%, so concurrency rises several×. Preemption shows up as TTFT/ITL cliffs | Memory, not compute, caps decode throughput |
+| M5a | Paged KV cache + block manager + eviction by recompute, on the torch reference backend (gathers through the block table); ragged per-step batches | **R3** | **S5 Memory pressure:** max concurrency at fixed memory, contiguous (reserve max_len) vs paged; shrink memory until preemptions start | Contiguous wastes most reserved KV memory; paged waste under ~5%, so concurrency rises several×. Preemption shows up as TTFT/ITL cliffs | Memory, not compute, caps decode throughput |
 | M5b | FlashInfer backend on the same pages (coded before the GPU session; tested in it after M6) | G1b vs the reference backend, same GPU | **S5, kernel part:** decode step time at batch 1–32 and long context, reference vs FlashInfer vs M4's contiguous slots | The gather-based reference loses badly as context grows; FlashInfer's paged decode runs within ~10% of contiguous | What a paged kernel buys over gather-then-attend |
 | M5c | flash-attn backend (vLLM's fork, block size 16) on the same pages (coded before the GPU session; tested in the same session) | G1b vs the reference backend, same GPU | **S5, kernel part:** the same sweep, now three-way | FlashInfer and flash-attn within ~10–20% of each other; differences show at small batch and long context | Kernels are interchangeable behind one interface; the layout is the contract |
 
@@ -295,7 +295,7 @@ benchmark client, observability). They shape the whole codebase.
 
 | # | Build | Tests added | Study on own engine | Prediction to check | What it teaches |
 |---|---|---|---|---|---|
-| M6 | Prefix caching (chained block hashes, refcount, LRU) | R3 extended to refcounts | **S6 Shared prefixes:** workload C, and many questions on one paper (A); vary shared-prefix fraction | TTFT drops in proportion to the cached fraction; ~zero gain on unique prompts (small hashing overhead) | Why agents and RAG are cache-friendly; hit rate as a first-class metric |
+| M6 | Prefix caching (chained block hashes, refcount, LRU) | R3 extended to refcounts | **S6 Shared prompts:** workload C, and many questions on one paper (A); vary shared-prefix fraction | TTFT drops in proportion to the cached fraction; ~zero gain on unique prompts (small hashing overhead) | Why agents and RAG are cache-friendly; hit rate as a first-class metric |
 
 **Release gate, then ship v1:** all of G0–G2 and R1–R3 green, **R4 soak** passes, S0–S6 rerun on
 the H100 (p5.4xlarge) in one scripted session. Tag `v1`; repo, README with the S0–S6 charts, one write-up.

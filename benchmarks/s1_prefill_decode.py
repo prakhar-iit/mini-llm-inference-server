@@ -27,6 +27,7 @@ from pathlib import Path
 
 import torch
 
+from gpu_use import GPUS
 from minillm.device import select_device
 from minillm.model.loader import load_model
 
@@ -36,15 +37,6 @@ except ModuleNotFoundError:  # S3 imports this file on M3's engine, where the ca
     from minillm.model.kv_cache import KVCache
 
 REPO = Path(__file__).resolve().parent.parent
-
-# bf16 dense peak FLOP/s and memory bandwidth (bytes/s), as in the plan's GPU table.
-GPUS = {
-    "l4": (121e12, 300e9),
-    "a100-40": (312e12, 1.56e12),
-    "a100-80": (312e12, 2.04e12),
-    "h100": (989e12, 3.35e12),
-}
-
 
 def sync(device: torch.device) -> None:
     if device.type == "cuda":

@@ -1,4 +1,4 @@
-# S2 — Overhead and queueing
+# S2 — Server overhead and queueing
 
 **Milestone:** M2 · **Compared against:** git tag `m1` (S1, in-process engine) · **Date:**
 

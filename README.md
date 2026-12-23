@@ -20,6 +20,20 @@ Full roadmap, in build order: [`docs/distributed_inference_plan.md`](docs/distri
 | 4 | Production stacks (vLLM + llm-d / Dynamo on EKS), self-host vs API cost study | — |
 | 5 | Capstone: Kimi K2 (MLA + MoE, expert parallelism) | — |
 
+### Names
+
+Each milestone adds one thing to the engine, and each study tests it. Charts and reports take these from `benchmarks/names.py`.
+
+| Milestone | Name | Study | Name |
+|---|---|---|---|
+| M0 | No Cache | S0 | Cost of No Cache |
+| M1 | KV Cache | S1 | Prefill vs Decode |
+| M2 | Web Server | S2 | Server Overhead and Queueing |
+| M3 | Static Batching | S3 | Batch Size |
+| M4 | Continuous Batching | S4 | Mixed Traffic |
+| M5 | Paged Memory | S5 | Memory Pressure |
+| M6 | Prefix Cache | S6 | Shared Prompts |
+
 ## Layout
 
 ```

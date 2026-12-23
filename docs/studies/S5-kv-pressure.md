@@ -1,4 +1,4 @@
-# S5 — KV pressure: contiguous slots vs a paged pool
+# S5 — Memory pressure: contiguous slots vs a paged pool
 
 **Milestone:** M5a (kernel part: M5b, M5c) · **Compared against:** git tag `m4` (contiguous slots) · **Date:**
 
