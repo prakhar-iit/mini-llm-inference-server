@@ -351,9 +351,12 @@ def gpu_charts(study: str, uses: list[dict], logs: list[tuple[str, dict]]) -> li
                               note="Counted by the GPU itself (NVIDIA DCGM), once per second, model loading included. "
                                    "Memory interface active is the measured counterpart of MBU; matrix units active, of MFU."))
             continue
-        for key, label, unit in (("busy", "GPU busy", "% of the time"), ("power", "Power", "watts"), ("memory", "Memory", "GB")):
+        for key, label, unit in (("busy", "GPU busy", "% of the time"), ("power", "Power", "watts"), ("memory", "Memory", "GB"), ("clock", "GPU clock", "MHz"), ("temperature", "Temperature", "°C")):
+            if key not in g_:  # runs before 2026-12-23
+                continue
             views.append(view(f"{label} over time{name}", "seconds since the start", g_["seconds"], [(label, g_[key])], unit, "line",
-                              note=f"Average {g_['busy_mean']:.0f}% busy and {g_['power_mean']:.0f} W; peak memory {g_['memory_peak']:.1f} GB."))
+                              note=f"Average {g_['busy_mean']:.0f}% busy and {g_['power_mean']:.0f} W; peak memory {g_['memory_peak']:.1f} GB."
+                              + (f" While working: {g_['clock_mean']:.0f} MHz on average; held back by the power limit {g_['power_capped']:.0f}% of the time, by heat {g_['too_hot']:.0f}%." if "clock" in g_ else "")))
     where = "every engine" if study == "M" else "this study"
     return [{"title": "How much of the GPU each phase uses", "views": views,
              "caption": f"Share of the GPU's peak compute and memory bandwidth used while reading and generating, for {where}."}] if views else []

@@ -82,7 +82,7 @@ const ORIENTATION = `
 <tr><td>G0</td><td>M0</td><td>Greedy tokens vs Hugging Face, batch 1, same device</td><td>Identical tokens on short, long, multilingual and code prompts</td></tr>
 <tr><td>G1a</td><td>M3</td><td>Batched vs batch-1 in fp32</td><td>Identical tokens, logits within 1e-4</td></tr>
 <tr><td>G1b</td><td>M3, M5, D1</td><td>Batched vs batch-1 in bf16, teacher-forced logits</td><td>KL and max logit diff ≤ 2× HF's own batch noise; top-1 agrees where margin &gt; 0.5</td></tr>
-<tr><td>G2</td><td>M1</td><td>WikiText-2 perplexity + ~200 GSM8K questions</td><td>Within noise of the HF baseline; hard gate for M9 and K5</td></tr>
+<tr><td>G2</td><td>M1</td><td>WikiText-2 perplexity + ~200 GSM8K questions; the final engine answers GSM8K only, all questions at once</td><td>Within noise of the HF baseline; hard gate for M9 and K5</td></tr>
 <tr><td>R1</td><td>M2</td><td>Clients disconnect mid-stream</td><td>Request leaves the scheduler; from M5 its blocks are freed</td></tr>
 <tr><td>R2</td><td>M4</td><td>2–3× the load at the knee</td><td>Bounded queue, 429/503 rejections, no OOM; admitted goodput holds</td></tr>
 <tr><td>R3</td><td>M5</td><td>KV block accounting after every run</td><td>free + used = total; refcounts return to zero (M6)</td></tr>

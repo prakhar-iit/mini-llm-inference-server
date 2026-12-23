@@ -229,7 +229,7 @@ part of `pytest` or the benchmark harness, so a later optimization can't silentl
 | G0 | M0 | Greedy token match vs Hugging Face, batch 1, same device | Identical tokens for a fixed prompt set (short, long, multilingual, code) |
 | G1a | M3 | Batched engine in fp32 vs batch-1 runs (decision 4) | Identical tokens; logits within 1e-4 |
 | G1b | M3, M5, D1 | bf16 teacher-forced logits, batched vs batch-1 reference (decision 4) | KL and max abs logit diff ≤ 2× HF's own batch-1 vs batch-8 noise; top-1 agrees wherever the reference margin > 0.5 |
-| G2 | M1 | Small quality eval: perplexity on a fixed WikiText-2 slice + ~200-question GSM8K subset | Within noise of the HF baseline. Hard gate for M9 (quantization) and K5 |
+| G2 | M1 | Small quality eval: perplexity on a fixed WikiText-2 slice + ~200-question GSM8K subset; on the final engine GSM8K only, all questions at once | Within noise of the HF baseline. Hard gate for M9 (quantization) and K5 |
 
 Speculative decoding (M10) must reproduce non-speculative greedy output exactly under G0; any
 difference is a bug, not a quality trade-off.

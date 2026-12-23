@@ -13,6 +13,8 @@ import csv
 import json
 from pathlib import Path
 
+from gpu_use import log as gpu_log
+
 RESULTS = Path(__file__).resolve().parent.parent / "results"
 ENGINES = ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m6fi"]
 REQUEST = ["request", "queue_s", "prefill_s", "decode_s", "ttft_s", "tpot_ms", "total_s", "prompt_tokens", "cached_tokens", "output_tokens"]
@@ -63,6 +65,8 @@ def main() -> None:
             log = ok.with_suffix(".gpu.csv")
             if not log.exists() or not log.stat().st_size:
                 bad.append(f"{log.name}: no once-per-second GPU log")
+            elif "clock_mean" not in (gpu_log(log) or {}):
+                bad.append(f"{log.name}: no GPU clock, temperature and slowdown reasons")
         if not (args.run / "dcgm.ok").exists():
             print("note: this GPU gave no DCGM hardware counters, so compute and bandwidth shares are calculated only")
     print("\n".join(["NOT COMPLETE", *(f"  {b}" for b in bad)]) if bad else "complete: every promised measurement is there")

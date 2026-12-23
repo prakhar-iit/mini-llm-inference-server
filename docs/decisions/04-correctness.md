@@ -19,6 +19,10 @@ leak, off-by-one positions, one request reading another's KV) cause large errors
 | G1b | M3, M5, D1 | **bf16 teacher-forced**: every request is fed a fixed reference continuation; per-position logits compared with a batch-1 reference | Kernel numerics: FlashInfer layout (M5), TP reductions (D1) |
 | G2 | M1 (gate from M9) | WikiText-2 perplexity within 1%, GSM8K within 2 standard errors of the HF baseline | Quality loss: quantization, fp8 KV |
 
+From 2026-12-23 G2 also runs on the **final engine** (all questions at once: batching, paging, prefix cache and FlashInfer together), on
+GSM8K only, because the engine returns tokens and not probabilities. Before that it covered `greedy_generate` at batch 1 only. With 100
+questions at 24% right the tolerance is ±8.5 points, so it catches a broken engine, not a small loss; the count of changed answers is printed.
+
 Speculative decoding (M10) must reproduce non-speculative greedy output exactly under G0/G1a.
 
 ## G1b tolerance, calibrated rather than guessed

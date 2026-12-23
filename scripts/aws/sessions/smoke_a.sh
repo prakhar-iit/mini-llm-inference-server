@@ -33,6 +33,10 @@ if [[ -n "${FRESH:-}" && -z "${DRY_RUN:-}" ]]; then
 fi
 mkdir -p "$OUT"
 
+# Once per second, for the report: GPU busy %, memory-controller busy %, memory (MiB), power (W), clock (MHz), temperature (°C)
+# and why the clock is lowered (0x4 = power limit, 0x20 and 0x40 = heat). gpu_use.py reads them in this order.
+GPU_LOG=timestamp,utilization.gpu,utilization.memory,memory.used,power.draw,clocks.sm,temperature.gpu,clocks_event_reasons.active
+
 upload() {  # copy results/ to S3; on failure the files are still on the disk and the run goes on
   [[ -n "${S3_READY:-}" ]] || return 0
   timeout 5m aws s3 sync results/ "$S3_RESULTS/results/" --exclude 'old-*' --only-show-errors \
@@ -45,9 +49,7 @@ step() {  # step <name> <timeout> <command string>
   if [[ -f "$OUT/$name.ok" ]]; then echo "== $name: passed earlier, skipped"; return 0; fi
   echo "== $name: started $(date +%H:%M:%S)"
   : >"$OUT/$name.log"
-  # GPU busy %, memory-controller busy %, memory (MiB) and power (W) once per second, for the report
-  nvidia-smi --query-gpu=timestamp,utilization.gpu,utilization.memory,memory.used,power.draw \
-    --format=csv,noheader,nounits -lms 1000 >"$OUT/$name.gpu.csv" 2>/dev/null &
+  nvidia-smi --query-gpu=$GPU_LOG --format=csv,noheader,nounits -lms 1000 >"$OUT/$name.gpu.csv" 2>/dev/null &
   local loggers=$!
   if [[ -f "$OUT/dcgm.ok" ]]; then  # hardware counters: compute units, matrix units, memory interface active
     dcgmi dmon -e 1002,1004,1005 -d 1000 >"$OUT/$name.dcgm.txt" 2>/dev/null &
@@ -113,7 +115,7 @@ EOS
 WS="bash $OUT/with_server.sh"
 
 # --- A1 setup -------------------------------------------------------------------------------------------------
-step machine 1m "nvidia-smi; lscpu; free -g; df -h" || exit 1
+step machine 1m "nvidia-smi; lscpu; free -g; df -h; nvidia-smi --query-gpu=$GPU_LOG,power.limit,clocks.max.sm --format=csv" || exit 1
 # 16 GB of RAM is the same size as the 8B, so Hugging Face's CPU load needs swap.
 step swap 5m "swapon --show | grep -q swapfile || { sudo fallocate -l 24G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile; }"
 # NVIDIA DCGM, for hardware counters. Optional: without it the report shows calculated shares only.
@@ -162,6 +164,7 @@ step check_s5_m4 5m "PYTHONPATH=../minillm-m4/src $PY benchmarks/s5_kv_pressure.
 step check_s5 5m "PYTHONPATH=../minillm-m5/src $PY benchmarks/s5_kv_pressure.py $C5 --fractions 1,0.5 --backends torch_ref" || exit 1
 step check_s6 5m "PYTHONPATH=../minillm-m6/src $PY benchmarks/s6_shared_prefixes.py $C --prompt-len 128 --fractions 0.5 --requests 3 --sessions 2 --agent-scale 0.1 --kv-gb 0.5" || exit 1
 step check_ladder 15m "$PY benchmarks/ladder.py $C --prompt-len 128 --requests 3 --out-min 4 --out-max 4" || exit 1
+step check_g2 10m "PYTHONPATH=../minillm-m6/src $PY benchmarks/g2_quality.py --model-dir $M --engine final --gsm8k 3 --max-new-tokens 8 --out $OUT/check_g2.json" || exit 1
 step check_files 1m "$PY benchmarks/complete.py --tag check-$NAME --only s3,s5,s6,ladder" || exit 1
 # 646 tokens = the average text length while M0 generates in the M0–M6 test; 617 = its average prompt. crosscheck.py
 # compares the two tests there.
@@ -202,4 +205,8 @@ step crosscheck 2m "$PY benchmarks/crosscheck.py --tag smoke-$NAME"
 
 # --- A6 G2 on 100 questions ---------------------------------------------------------------------------------
 step g2_hf 30m "$PY benchmarks/g2_quality.py --model-dir $M --engine hf --ppl-tokens 4096 --gsm8k 100"
-step g2_ours 30m "$PY benchmarks/g2_quality.py --model-dir $M --ppl-tokens 4096 --gsm8k 100"
+# Both fail if they are worse than Hugging Face in this run. ours = one question at a time (the model's math); final = the
+# engine the report's headline is about: all questions at once, paged KV, prefix cache, FlashInfer.
+G2="--gsm8k 100 --baseline results/g2_${NAME}_hf.json"
+step g2_ours 30m "$PY benchmarks/g2_quality.py --model-dir $M --ppl-tokens 4096 $G2"
+step g2_final 30m "PYTHONPATH=../minillm-m6/src $PY benchmarks/g2_quality.py --model-dir $M --engine final $G2"

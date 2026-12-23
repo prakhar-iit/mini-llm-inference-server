@@ -262,24 +262,54 @@ def engine_counters(path: Path, walls: list[float]) -> list[list[float]] | None:
     return [[sum(r[k] for r in rows[a + 1:b]) / (b - a - 1) for k in range(3)] for a, b in runs]  # without the first and last, partly idle, second
 
 
+POWER, HEAT = 0x4 | 0x80, 0x20 | 0x40  # NVML's reasons for a lowered clock: power cap or brake; software or hardware thermal limit
+
+
 def log(path: Path, points: int = 60) -> dict | None:
     """One study's nvidia-smi log (written once per second by smoke_a.sh): averages, peaks and a thinned timeline."""
     if not path.exists():
         return None
-    rows = []
+    rows, clocks = [], []
     for line in path.read_text().splitlines():
-        try:
-            _, busy, _, mem, watts = line.split(", ")
-            rows.append((float(busy), float(mem) / 1024, float(watts)))
+        try:  # runs before 2026-12-23 have no clock, temperature and slowdown reasons
+            _, busy, _, mem, watts, *more = line.split(", ")
+            row = (float(busy), float(mem) / 1024, float(watts))
+            clock = (float(more[0]), float(more[1]), int(more[2], 16)) if len(more) == 3 else None
+            rows.append(row)
+            clocks.append(clock)
         except ValueError:  # a header or a half-written last line
             continue
     if not rows:
         return None
     size = -(-len(rows) // points)
     thin = [[sum(r[k] for r in rows[i:i + size]) / len(rows[i:i + size]) for k in range(3)] for i in range(0, len(rows), size)]
-    return {"seconds": [i * size for i in range(len(thin))], "busy": [t[0] for t in thin], "memory": [t[1] for t in thin],
+    extra = {}
+    if all(clocks):
+        by = [clocks[i:i + size] for i in range(0, len(rows), size)]
+        work = [c for r, c in zip(rows, clocks) if r[0] > 50] or clocks  # an idle GPU lowers its clock on purpose
+        share = lambda bits: 100 * sum(bool(c[2] & bits) for c in work) / len(work)  # noqa: E731
+        extra = {"clock": [sum(c[0] for c in b) / len(b) for b in by], "temperature": [sum(c[1] for c in b) / len(b) for b in by],
+                 "clock_mean": sum(c[0] for c in work) / len(work), "clock_min": min(c[0] for c in work), "temperature_max": max(c[1] for c in work),
+                 "power_capped": share(POWER), "too_hot": share(HEAT)}
+    return {**extra, "seconds": [i * size for i in range(len(thin))], "busy": [t[0] for t in thin], "memory": [t[1] for t in thin],
             "power": [t[2] for t in thin], "busy_mean": sum(r[0] for r in rows) / len(rows),
             "memory_peak": max(r[1] for r in rows), "power_mean": sum(r[2] for r in rows) / len(rows)}
+
+
+def write_clocks(run: Path, out: Path) -> list[dict]:
+    """The GPU's clock, temperature and power limit in every test: a slower clock explains a slower repeat of the same work."""
+    rows = []
+    for path in sorted(run.glob("*.gpu.csv")):
+        g = log(path)
+        if g and "clock_mean" in g:
+            rows.append({"test": path.name.removesuffix(".gpu.csv"), **{k: round(g[k], 1) for k in (
+                "clock_mean", "clock_min", "temperature_max", "power_mean", "power_capped", "too_hot")}})
+    if rows:
+        with open(out, "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w.writeheader()
+            w.writerows(rows)
+    return rows
 
 
 def main() -> None:
@@ -299,6 +329,9 @@ def main() -> None:
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {out}")
+    for r in write_clocks(next(iter(args.results.glob(f"smoke_a/*{args.model}")), args.results), args.results / f"gpu_clock_{args.tag}.csv"):
+        print(f"{r['test']:<16} {r['clock_mean']:5.0f} MHz while working (lowest {r['clock_min']:.0f}), up to {r['temperature_max']:.0f} °C, "
+              f"power limit {r['power_capped']:.0f}% of the time, heat limit {r['too_hot']:.0f}%")
     each = write_request_use(args.results, args.tag, Cost(args.model, args.gpu))
     print(f"wrote {each}" if each else "no per-request files with token counts")
 
