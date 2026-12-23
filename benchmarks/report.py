@@ -225,15 +225,74 @@ def engine_use(res: Path, tag: str, c: Cost, engine: str) -> dict | None:
                        + (" Page copies are not counted, so the real memory speed is higher." if engine in ("m5", "m6") else "")}
 
 
-def all_use(uses: list[dict], memory_path: Path, engines: list[str]) -> dict:
-    """The same four views for every engine, on the same 100 requests."""
-    got = {(r["case"], r["phase"], k): r[k] and r[k] * 100 for r in uses if r["study"] == "M" for k in ("compute", "bandwidth")}
-    got.update({(r["group"], r["phase"], k): r[k] for r in (read(memory_path) if memory_path.exists() else []) for k in ("kv_gb", "peak_gb")})
-    get = lambda i, ph, key: got.get((engines[i], ph, key))  # noqa: E731
-    first, last = get(0, "decode", "bandwidth"), get(len(engines) - 1, "decode", "bandwidth")
-    return {"title": f"The final engine uses {last:.0f}% of the GPU's memory speed while writing; the naive one uses {first:.0f}%",
-            "views": sorted(use_views("engine", [engine_label(e) for e in engines], get), key=lambda v: "MBU" not in v["label"]),  # the title's view first
-            "caption": f"The same 100 requests on every engine. {CALCULATED} The page copies in {SHORT['m5']} and {SHORT['m6']} are not counted, so their real memory speed is higher."}
+STATS = (("average (number shown)", "mean"), ("median (p50)", "p50"), ("p95", "p95"), ("p99", "p99"))
+
+
+def over_time(rows: list[dict], key: str) -> dict | None:
+    """STATS of a per-step value, each step counting for as long as it took: p95 = at or below this for 95% of the phase's time."""
+    xs = sorted((r[key], r["ms"]) for r in rows if r.get(key) is not None)
+    if not xs:
+        return None
+    total = sum(ms for _, ms in xs)
+
+    def p(q):
+        done = 0.0
+        for v, ms in xs:
+            done += ms
+            if done >= q / 100 * total:
+                return v
+        return xs[-1][0]
+
+    return {"mean": sum(v * ms for v, ms in xs) / total, "p50": p(50), "p95": p(95), "p99": p(99)}
+
+
+def comparison(res: Path, tag: str, c: Cost, engines: list[str]) -> dict:
+    """The summary's two groups of charts, every engine side by side: each request's times, then GPU use and memory in each phase."""
+    names = [engine_label(e) for e in engines]
+    reqs, steps = (read(res / f"ladder_{tag}_{kind}.csv") for kind in ("requests", "steps"))
+    use = {e: step_use(c, [r for r in steps if r["group"] == e], cached=e != "m0") for e in engines}
+
+    def panel(label, unit, stats, log=False):
+        return view(label, "engine", names, [(n, [s and s[k] for s in stats]) for n, k in STATS], unit, colors=[0, 3, 4, 5], log=log, tops=True)
+
+    times_ = [panel(label, unit, [box(r[key] for r in reqs if r["group"] == e) for e in engines], log) for label, key, unit, log in (
+        ("Time to first token (TTFT)", "ttft_s", "s", True), ("Time per output token (TPOT)", "tpot_ms", "ms", False),
+        ("Prefill time per request", "prefill_s", "s", False), ("Decode time per request", "decode_s", "s", False))]
+    phase = lambda ph, key: [over_time([r for r in use[e] if r["phase"] == ph], key) for e in engines]  # noqa: E731
+    gpu = [panel(f"{name}, {ph}", "% of the GPU's peak", phase(ph, key)) for name, key in (("Compute (MFU)", "compute"), ("Memory speed (MBU)", "bandwidth"))
+           for ph in ("prefill", "decode")]
+    kv = [s if s and s["p99"] else None for s in (over_time(use[e], "kv_gb") for e in engines)]
+    gpu += [panel("KV cache holding text", "GB", kv),
+            view("Peak GPU memory", "engine", names, [("largest", [max((r["peak_gb"] for r in use[e] if r["peak_gb"] is not None), default=None) for e in engines])], "GB", colors=[2])]
+    last, first = (phase("decode", "bandwidth")[i]["mean"] for i in (-1, 0))
+    n = min(sum(r["group"] == e for r in reqs) for e in engines)
+    return {"spread": {"title": "How long requests take on each engine", "panels": times_,
+                       "caption": f"The same {n} requests on every engine. The number above each group is the average. p95 and p99: 95% or 99% of requests were at least this fast"
+                       + (", so p99 is the second-slowest request. " if n == 100 else ". ") + "Prefill and decode are the time spent on one request's own steps, which it may share with others."},
+            "use": {"title": f"The final engine uses {last:.0f}% of the GPU's memory speed while writing; the naive one uses {first:.0f}%", "panels": gpu,
+                    "caption": f"The same run, measured at every engine step. The number above each group is the average over time; p95: at or below this for 95% of the time. {CALCULATED} "
+                    f"The page copies in {SHORT['m5']} and {SHORT['m6']} are not counted, so their real memory speed is higher. The naive engine has no KV cache. Peak GPU memory is one value per engine."}}
+
+
+def lead_with_comparison(page: dict, groups: dict) -> dict:
+    """Put the engines' side-by-side comparison first and fold each engine's own charts away. Figures 2 and 3 keep their titles' keys, so their notes stay."""
+    page["spread"] = {**groups["spread"], **({"title": page["spread"]["title"]} if page.get("spread") else {})}
+    page["use"] = groups["use"]
+    hero = page["hero"]
+    hero["views"] = [v for v in hero["views"] if v["label"] not in ("TTFT", "TPOT")]
+    hero["caption"] = "The same 100 requests, sent at once, on every engine. Prefill and decode are totals for the whole run."
+    for s in page["studies"]:
+        s["fold"] = s["id"] != slug(COMPARISON[2])
+        for ch in s["charts"]:
+            timed = [n for n in ("TTFT", "TPOT") if n in {v["label"] for v in ch["views"]}]
+            if timed and "average" not in ch["caption"]:
+                ch["caption"] += f" {' and '.join(timed)} {'are averages' if timed[1:] else 'is the average'} over the requests."
+            for v in ch["views"]:  # the same averages as the summary, not a second estimate
+                if v["label"] == "MBU" and v["x"] == "engine":
+                    for one, ph in zip(v["series"], ("prefill", "decode"), strict=True):
+                        panel = next(p for p in groups["use"]["panels"] if p["label"] == f"Memory speed (MBU), {ph}")
+                        one["values"] = panel["series"][0]["values"][:len(one["values"])]
+    return page
 
 
 def mixed_use(uses: list[dict], run: Path, c: Cost) -> dict | None:
@@ -629,9 +688,9 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
              "test": words["test"], "example": words["example"]}
     hero_memory = memory_chart(f("ladder", "_memory"), "engine", engine_label, {"prefill": "prefill", "decode": "decode"}, "The same 100 requests on every engine, over the whole run.")
     overview = lengths_overview(res, tag, Cost(model, gpu), ["m0", "m1", "m4", "m6fi"], "m6fi")
-    use = {"all": all_use(uses, f("ladder", "_memory"), [r["engine"] for r in lad]), slug(COMPARISON[2]): mixed_use(uses, run, Cost(model, gpu)),
+    use = {slug(COMPARISON[2]): mixed_use(uses, run, Cost(model, gpu)),
            **{slug(SHORT[r["engine"]]): engine_use(res, tag, Cost(model, gpu), r["engine"]) for r in lad}}
-    return {"use": use, "counters": real_use, "overview": overview, "heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
+    return {"use": use, "comparison": comparison(res, tag, Cost(model, gpu), [r["engine"] for r in lad]), "counters": real_use, "overview": overview, "heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
 
 
 def change(now, before, higher_is_better) -> str:
@@ -803,8 +862,8 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
     by_len = {"what": text["lengths"]["what"], "takeaway": text["lengths"]["takeaway"],
               "charts": [shown(ch, i) for ch, i in zip(full["overview"], text["lengths"]["insights"], strict=True)]} if "lengths" in text and full["overview"] else None
     hero = pick(last, order[-1], FAR, ["Output throughput", "TTFT", "TPOT", "Prefill and decode time"], text["hero"])
-    return note_keys({"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "use": full["use"]["all"], "lengths": by_len, "studies": steps,
-            "learned": text["learned"], "next": text["next"], "status": text["status"]})
+    return note_keys(lead_with_comparison({"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "lengths": by_len, "studies": steps,
+            "learned": text["learned"], "next": text["next"], "status": text["status"]}, full["comparison"]))
 
 
 def main() -> None:
