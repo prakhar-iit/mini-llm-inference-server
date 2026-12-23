@@ -16,7 +16,7 @@ const UNITS = [
 {id:"2",key:"unit-2",title:"Distributed, one node",short:"TP, router, P/D, tiers",
  goal:"Take the engine across the GPUs of one 8-GPU node: split a model, route between replicas, separate prefill from decode, and tier the KV cache.",
  outcome:"Measured answers to when each multi-GPU technique pays, on the agent workload, with every run matching TP=1 output (G1).",
- facts:[["Builds","D1 TP, D1b PP (optional), D2 router, D3 P/D, D4 KV tiering, D5 reliability"],["Dev hardware","g6.12xlarge (4× L4) for correctness"],["Perf hardware","p5.48xlarge (8× H100, NVLink)"],["Status","Planned"]]},
+ facts:[["Builds","D1 TP, D1b PP, D2 router, D3 P/D, D4 KV tiering, D5 reliability"],["Dev hardware","g6.12xlarge (4× L4) for correctness"],["Perf hardware","p5.48xlarge (8× H100, NVLink)"],["Status","Planned"]]},
 {id:"3",key:"unit-3",title:"Multi-node and cluster caching",short:"EFA, N1–N4, P1–P4",
  goal:"Cross the node boundary, where bandwidth drops by about 10×, and build prompt caching that works across the cluster.",
  outcome:"The TP-inside / replicas-across rule confirmed or broken with numbers, a measured fetch-vs-recompute crossover, and a cluster KV cache with agent prefetch.",
@@ -46,7 +46,7 @@ const ORIENTATION = `
 <li><div><b>Record it.</b> <code>docs/studies/SN-name.md</code>: setup, prediction, chart, result, one paragraph of explanation.</div></li>
 </ol></div>
 <div class="sec"><h2>Hardware: EC2 only</h2>
-<p>Every run, including tests and smoke runs, happens on EC2. Scripts are ready before an instance starts, and each session runs a batch of studies.</p>
+<p>Every run happens on EC2, except CPU correctness tests on tiny models, which may also run in a cloud session's container. Scripts are ready before an instance starts, and each session runs a batch of studies.</p>
 <p><b>One measurement GPU per chain of studies</b> (decision 25). Bandwidth sets decode time and compute sets prefill time, so a GPU change moves every number. Each chain (S0→S11, then Phases 2–4) stays on one chip, the H100. When the GPU must change, remeasure the baseline on the new one and report MBU and MFU next to the milliseconds; those carry across GPUs.</p>
 <div class="tbl"><table><thead><tr><th>Tier</th><th>Instance</th><th>Used for</th></tr></thead><tbody>
 <tr><td>Development</td><td>g6.xlarge (1× L4 24 GB)</td><td>pytest, CUDA path, kernel integration, smoke runs on Llama-3.1-8B. No study numbers: the 8B's ~54 ms decode floor is above the TPOT SLO</td></tr>

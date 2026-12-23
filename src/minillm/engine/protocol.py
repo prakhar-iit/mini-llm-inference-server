@@ -5,6 +5,7 @@ can read them too. The engine deals in token ids only; text lives in the fronten
 
     frontend -> engine:  AddRequest, Abort
     engine -> frontend:  Ready (once, after the model loads), StepOutputs (after every engine step)
+    engine -> workers:   StepPlan (before every forward pass, only with tensor parallelism; D1)
 """
 
 from __future__ import annotations
@@ -69,7 +70,15 @@ class StepOutputs:
     stats: EngineStats
 
 
-_TYPES = {cls.__name__: cls for cls in (AddRequest, Abort, Ready, StepOutputs)}
+@dataclass
+class StepPlan:
+    """What one forward pass computes: `SeqStep` fields per sequence, and all their new tokens in one row."""
+
+    token_ids: list[int]
+    seqs: list[list]  # [num_cached, num_new, block_ids] per sequence
+
+
+_TYPES = {cls.__name__: cls for cls in (AddRequest, Abort, Ready, StepOutputs, StepPlan)}
 
 
 def encode(msg: Any) -> bytes:

@@ -21,13 +21,13 @@ from dataclasses import dataclass
 
 import torch
 
-from ..attention.metadata import AttentionMetadata, SeqStep
 from ..model.llama import LlamaForCausalLM
 from ..cache.paged import BLOCK_SIZE, PagedKVCache
 from ..cache.prefix import PrefixCache, root_hash
 from .block_manager import BlockManager
-from .protocol import AddRequest, EngineStats, RequestOutput, StepOutputs
+from .protocol import AddRequest, EngineStats, RequestOutput, StepOutputs, StepPlan
 from .scheduler import Request, Scheduler
+from .worker import StepBroadcaster, forward_step
 
 DEFAULT_MAX_NUM_BATCHED_TOKENS = 8192
 
@@ -57,10 +57,12 @@ class EngineCore:
     def __init__(self, model: LlamaForCausalLM, max_model_len: int | None = None, step_log: bool = False,
                  max_batch_size: int = 1, max_num_batched_tokens: int | None = None,
                  num_kv_blocks: int | None = None, enable_prefix_caching: bool = True,
-                 model_id: str = "unknown") -> None:
+                 model_id: str = "unknown", workers: StepBroadcaster | None = None) -> None:
         """`num_kv_blocks` defaults to the memory M4 reserved: max_batch_size × max_model_len tokens.
-        `model_id` (name@revision) salts the prefix-cache hashes, with the KV dtype, layout and block size."""
+        `model_id` (name@revision) salts the prefix-cache hashes, with the KV dtype, layout and block size.
+        `workers` are the other GPUs of a tensor-parallel model (D1): they repeat every forward pass."""
         self.model = model
+        self.workers = workers
         p = next(model.parameters())
         self.device, self.dtype = p.device, p.dtype
         self.max_model_len = max_model_len or model.config.max_position_embeddings
@@ -144,10 +146,11 @@ class EngineCore:
             r.timeline.setdefault("scheduled", t0)  # a preempted request keeps its first admission time
 
         new = [r.uncached() for r in reqs]
-        meta = AttentionMetadata.build([SeqStep(r.num_cached, len(n), r.block_ids) for r, n in zip(reqs, new)],
-                                       BLOCK_SIZE, self.device)
-        ids = torch.tensor([[t for n in new for t in n]], device=self.device)  # [1, N]: ragged, no padding
-        logits = self.model(ids, kv_cache=self.cache.step(meta), last_index=meta.logits_index)  # [S, 1, V]
+        step_plan = StepPlan([t for n in new for t in n],
+                             [[r.num_cached, len(n), r.block_ids] for r, n in zip(reqs, new)])
+        if self.workers is not None:
+            self.workers.send(step_plan)
+        logits = forward_step(self.model, self.cache, step_plan)  # [S, 1, V]
         tokens = logits[:, -1].argmax(dim=-1).tolist()  # .tolist() waits for the GPU: the step's real end
         t_tokens = now_ns()
 

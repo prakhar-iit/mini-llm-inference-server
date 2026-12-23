@@ -4,6 +4,9 @@ Module and parameter names mirror Hugging Face's `LlamaForCausalLM`, so `loader.
 safetensors weights in by name. `tests/test_g0_correctness.py` and `tests/test_kv_cache.py` are the
 spec: they compare logits and greedy tokens with HF on tiny random configs and on Llama-3.1-8B.
 
+With tensor parallelism (D1) the config holds one GPU's shapes, so H and Hkv below are that GPU's heads, and the
+outputs of o_proj and down_proj are partial sums that `tp.all_reduce` adds up.
+
 Shape legend: B batch, T tokens, D hidden_size, H query heads, Hkv KV heads, Dh head_dim, V vocab.
 """
 
@@ -14,6 +17,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from ..attention import AttentionBackend, get_backend
+from ..parallel import ONE_GPU, TensorParallel
 from .config import LlamaConfig
 from ..cache.contiguous import KVCache
 from .rope import compute_inv_freq
@@ -73,9 +77,11 @@ def apply_rotary(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch
 
 
 class LlamaAttention(nn.Module):
-    def __init__(self, config: LlamaConfig, backend: AttentionBackend, layer_idx: int) -> None:
+    def __init__(self, config: LlamaConfig, backend: AttentionBackend, layer_idx: int,
+                 tp: TensorParallel = ONE_GPU) -> None:
         super().__init__()
         self.config = config
+        self.tp = tp
         self.backend = backend
         self.layer_idx = layer_idx  # which of the cache's per-layer buffers this layer owns
         h, hkv, dh, d = config.num_attention_heads, config.num_key_value_heads, config.head_dim, config.hidden_size
@@ -114,7 +120,7 @@ class LlamaAttention(nn.Module):
             layer = self.layer_idx
             out = self.backend.forward(q[0].transpose(0, 1), k[0].transpose(0, 1), v[0].transpose(0, 1),
                                        kv_cache.cache.k[layer], kv_cache.cache.v[layer], kv_cache.meta)
-            return self.o_proj(out.reshape(b, t, -1))
+            return self.tp.all_reduce(self.o_proj(out.reshape(b, t, -1)))
         if kv_cache is not None:
             # k is cached AFTER RoPE: a token's rotation depends only on its own position, which never
             # changes, so cached keys stay valid for every later query.
@@ -122,12 +128,13 @@ class LlamaAttention(nn.Module):
         out = self.backend.prefill(q, k, v, key_valid=key_valid)  # [B, H, T, Dh]
 
         # Concatenate the heads back into one vector per token, then mix them with o_proj.
-        return self.o_proj(out.transpose(1, 2).reshape(b, t, -1))
+        return self.tp.all_reduce(self.o_proj(out.transpose(1, 2).reshape(b, t, -1)))
 
 
 class LlamaMLP(nn.Module):
-    def __init__(self, config: LlamaConfig) -> None:
+    def __init__(self, config: LlamaConfig, tp: TensorParallel = ONE_GPU) -> None:
         super().__init__()
+        self.tp = tp
         d, f = config.hidden_size, config.intermediate_size
         self.gate_proj = nn.Linear(d, f, bias=False)
         self.up_proj = nn.Linear(d, f, bias=False)
@@ -135,16 +142,17 @@ class LlamaMLP(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """[B, T, D] -> [B, T, D]. SwiGLU: down(silu(gate(x)) * up(x))."""
-        return self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x))
+        return self.tp.all_reduce(self.down_proj(F.silu(self.gate_proj(x)) * self.up_proj(x)))
 
 
 class LlamaDecoderLayer(nn.Module):
-    def __init__(self, config: LlamaConfig, backend: AttentionBackend, layer_idx: int) -> None:
+    def __init__(self, config: LlamaConfig, backend: AttentionBackend, layer_idx: int,
+                 tp: TensorParallel = ONE_GPU) -> None:
         super().__init__()
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.self_attn = LlamaAttention(config, backend, layer_idx)
+        self.self_attn = LlamaAttention(config, backend, layer_idx, tp)
         self.post_attention_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
-        self.mlp = LlamaMLP(config)
+        self.mlp = LlamaMLP(config, tp)
 
     def forward(
         self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, kv_cache: KVCache | None = None,
@@ -159,10 +167,10 @@ class LlamaDecoderLayer(nn.Module):
 
 
 class LlamaModel(nn.Module):
-    def __init__(self, config: LlamaConfig, backend: AttentionBackend) -> None:
+    def __init__(self, config: LlamaConfig, backend: AttentionBackend, tp: TensorParallel = ONE_GPU) -> None:
         super().__init__()
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = nn.ModuleList(LlamaDecoderLayer(config, backend, i) for i in range(config.num_hidden_layers))
+        self.layers = nn.ModuleList(LlamaDecoderLayer(config, backend, i, tp) for i in range(config.num_hidden_layers))
         self.norm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         self.rotary_emb = RotaryEmbedding(config)
 
@@ -193,10 +201,13 @@ class LlamaModel(nn.Module):
 
 
 class LlamaForCausalLM(nn.Module):
-    def __init__(self, config: LlamaConfig, backend: AttentionBackend | None = None) -> None:
+    def __init__(self, config: LlamaConfig, backend: AttentionBackend | None = None,
+                 tp: TensorParallel | None = None) -> None:
+        """`config` is the whole model's; `self.config` is this GPU's share of it (the same without `tp`)."""
         super().__init__()
-        self.config = config
-        self.model = LlamaModel(config, backend or get_backend("torch_ref"))
+        self.tp = tp or ONE_GPU
+        self.config = config = config.shard(self.tp.size)
+        self.model = LlamaModel(config, backend or get_backend("torch_ref"), self.tp)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         if config.tie_word_embeddings:
             self.lm_head.weight = self.model.embed_tokens.weight

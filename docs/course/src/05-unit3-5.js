@@ -10,7 +10,7 @@ formula:`all-reduce time ≈ 2 × bytes × (n−1)/n ÷ link bandwidth + latency
 example:`<b>Rule of thumb</b>Tensor parallelism inside a node; pipeline parallelism, replicas or P/D disaggregation across nodes.`,
 predict:["NCCL all-reduce bandwidth over TCP between two cheap instances.","Prefill time of a 2,048-token prompt on the 70B: TP=4 × PP=2 vs TP=8 across both machines.","Which is faster per token: the 70B in FP8 on one machine, or in bf16 on two?"],
 lab:{name:"N1 · Llama 70B on two 4-GPU L4 machines",why:"Learn launch, NCCL tuning and failure modes before paying p5 rates.",
-spec:[["Instance","2× g6.12xlarge (4× L4 each), 40 Gbps, same placement group"],["Model","Llama-3.1-8B first, then Llama-3.3-70B in bf16 and FP8"],["Engine","vLLM multi-node (own engine after D1)"],["Layouts","TP=4 × PP=2, TP=8, PP=8; FP8 with TP=4 on one machine"],["Plan","docs/studies/N1-70b-on-two-l4-nodes.md"]],
+spec:[["Instance","2× g6.12xlarge (4× L4 each), 40 Gbps, same placement group"],["Model","Llama-3.1-8B first, then Llama-3.3-70B in bf16 and FP8"],["Engine","Our engine and vLLM, on the same layouts"],["Layouts","TP=4 × PP=2, TP=8, PP=8; FP8 with TP=4 on one machine"],["Plan","docs/studies/N1-70b-on-two-l4-nodes.md"]],
 metrics:[["All-reduce bus bandwidth",""],["TTFT and TPOT per layout",""],["Network bytes per second",""]],
 expected:"TP inside a machine with PP between them wins; TP across machines is much slower because every layer waits for the network."},
 learn:"Bandwidth sets the parallelism layout.",next:"The same question on EFA with a 70B model (N2).",check:["Why does TP stop at the node boundary?"]});
@@ -265,7 +265,7 @@ transfer time            = bytes ÷ link bandwidth</div></div>
 <tr><td class="n">10</td><td>Systems language</td><td>D2</td><td>Open</td></tr>
 <tr><td class="n">11</td><td>Router state and tokenization</td><td>D2</td><td>Open</td></tr>
 <tr><td class="n">12</td><td>Session / agent API</td><td>D4</td><td>Open</td></tr>
-<tr><td class="n">13</td><td>Pipeline-parallelism gap</td><td>D1b / N2</td><td>Open</td></tr>
+<tr><td class="n">13</td><td>Pipeline-parallelism gap</td><td>N1</td><td>Decided 2026-12-23 (via 26)</td></tr>
 <tr><td class="n">14</td><td>KV transfer mechanism</td><td>D3</td><td>Open</td></tr>
 <tr><td class="n">15</td><td>Failure model</td><td>D5</td><td>Open</td></tr>
 <tr><td class="n">16</td><td>Multi-GPU dev hardware</td><td>D1</td><td>Decided 2026-11-14 (via 25)</td></tr>
@@ -278,6 +278,7 @@ transfer time            = bytes ÷ link bandwidth</div></div>
 <tr><td class="n">23</td><td>MVP cut: Phase 1a + M7 + D2 + D3</td><td>All</td><td>Set in the plan</td></tr>
 <tr><td class="n">24</td><td>Phase 5 choices</td><td>K3</td><td>Open</td></tr>
 <tr><td class="n">25</td><td>Measurement hardware per experiment</td><td>v1 GPU session</td><td>Decided 2026-11-14</td></tr>
+<tr><td class="n">26</td><td>Tensor parallelism in our engine</td><td>D1</td><td>Decided 2026-12-23</td></tr>
 </tbody></table></div></div>
 <div class="sec"><h2>Glossary</h2><dl class="gloss">
 <dt>TTFT</dt><dd>Time to first token, as the client sees it: HTTP and tokenization, the hop to the engine, queue wait, prefill and first-token emission.</dd>

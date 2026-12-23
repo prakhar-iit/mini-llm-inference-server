@@ -15,8 +15,8 @@ Full roadmap, in build order: [`docs/distributed_inference_plan.md`](docs/distri
 | 0 | Setup: budget, AWS G-quota, Llama access, dev env | In progress: budget and quotas (decisions 20, 21) open |
 | 1a | Core engine M0–M6 (KV cache, server, batching, continuous batching, paged KV, prefix caching) → **v1** | M0–M6 built and tagged `m0`–`m6`; S0–S6 scripts smoke-tested on EC2 (3B, L4, 2026-12-23), 8B smoke run and official runs pending; session plan in `scripts/aws/sessions/v1.md` (~7 h on one H100); session A (L4 smoke run) rerun on the 3B with every study on its own engine version (2026-12-23), 3 of 22 cross-checks disagree because the L4 runs compute-limited work up to 14% slower from run to run (most likely its 72 W power limit), not because of the engines; R4 soak and session B scripts not written |
 | 1b | M7–M10 (chunked prefill, CUDA graphs, quantization, speculative decoding) → v1.1 | Parked 2026-12-23, with the remaining v1 runs |
-| 2 | Distributed on one node (TP, router, P/D disaggregation, KV tiering, reliability) | — |
-| 3 | Multi-node cluster and cluster-scale prompt caching | **Next: N1**, Llama 70B on two 4-GPU L4 machines; [planned](docs/studies/N1-70b-on-two-l4-nodes.md), not scripted or run |
+| 2 | Distributed on one node (TP, router, P/D disaggregation, KV tiering, reliability) | D1 (tensor parallelism) [written](docs/studies/D1-tensor-parallelism.md), passes on CPU; not run on GPUs |
+| 3 | Multi-node cluster and cluster-scale prompt caching | **Next: N1**, Llama 70B on two 4-GPU L4 machines, with our engine and vLLM; [planned](docs/studies/N1-70b-on-two-l4-nodes.md), not scripted or run |
 | 4 | Production stacks (vLLM + llm-d / Dynamo on EKS), self-host vs API cost study | — |
 | 5 | Capstone: Kimi K2 (MLA + MoE, expert parallelism) | — |
 
@@ -47,6 +47,7 @@ All of these run on a single node with a single GPU.
 ```
 src/minillm/
   device.py        # device + dtype selection (cuda / cpu)
+  parallel.py      # tensor parallelism: how weights are split, all-reduce (D1)
   model/           # model code: Llama first (M0), DeepSeek-V3 / Kimi K2 later (Phase 5)
   cache/           # every KV cache: contiguous (M1/M3), slots (M4), paged pool (M5), prefix cache (M6)
   attention/       # attention backends: torch reference (all devices) + FlashInfer (CUDA); paged metadata
@@ -64,7 +65,8 @@ scripts/aws/       # instance setup and scripted benchmark sessions
 
 ## Development tiers
 
-Everything runs on EC2. The MacBook is only an editor: no tests, smoke runs or studies run on it (decided 2026-11-14).
+Everything runs on EC2, except that the CPU tests (`pytest`, tiny models) may also run in a cloud session's container.
+The MacBook is only an editor: no tests, smoke runs or studies run on it (decided 2026-11-14).
 
 | Tier | Machine | Use it for |
 |---|---|---|
@@ -83,6 +85,8 @@ pytest -q -rs                    # skips list unfinished milestone work ("not im
 python -m minillm.device        # prints the device and dtype this machine will use
 hf auth login && python scripts/download_model.py   # Llama-3.1-8B into models/, ~16 GB (gated: request access first)
 ```
+
+`--tensor-parallel-size N` splits the model across N GPUs of one machine (D1; tested on CPU only so far).
 
 Run the server (OpenAI-compatible; the engine runs in its own process):
 

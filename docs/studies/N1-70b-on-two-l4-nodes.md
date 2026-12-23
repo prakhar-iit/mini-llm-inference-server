@@ -7,7 +7,9 @@
 Learn to launch and run inference across machines: tensor parallelism (TP) inside a machine, pipeline parallelism (PP)
 between machines, and what the network costs. It comes before Kimi K2 (Phase 5), which adds expert parallelism on top.
 
-Engine: **vLLM**. Our own engine has no TP or PP yet (D1, D1b). This run gives those milestones a reference to match.
+Engines: **ours and vLLM**, on the same layouts (decision 26). Ours has TP ([D1](D1-tensor-parallelism.md), tested on CPU only)
+and needs PP (D1b) before session B. vLLM shows how far ours is from a production engine, and tells a cluster problem from a
+bug in our code. FP8 (A4) is vLLM only: our engine has no quantization.
 
 These are learning results on L4s, not study numbers (decision 25). They are never compared with H100 numbers.
 
@@ -17,13 +19,15 @@ These are learning results on L4s, not study numbers (decision 25). They are nev
 | Machines | 2× g6.12xlarge: 4× L4 (24 GB each, PCIe, no NVLink), 48 vCPUs, 40 Gbps network |
 | Network | Same availability zone, cluster placement group, private addresses, all traffic allowed only between the two |
 | Models | Llama-3.1-8B (16 GB); Llama-3.3-70B-Instruct in bf16 (about 141 GB) and FP8 (about 71 GB) |
-| Launch | vLLM's own multi-node mode (`--nnodes 2 --node-rank 0/1 --master-addr`, `--headless` on the second); Ray is the fallback |
+| Launch | Ours: `--tensor-parallel-size` on one machine; across two, to be built with D1b. vLLM's own multi-node mode (`--nnodes 2 --node-rank 0/1 --master-addr`, `--headless` on the second); Ray is the fallback |
 | Weights | Copied once to our private S3 bucket, then to each machine's local disk |
 | Results | Uploaded to S3 after every test; each machine switches itself off at the end and after a hard time limit |
 
 **Does the 70B fit?** Each GPU holds 141 ÷ 8 ≈ 17.7 GB of weights. With 92% of its memory usable and about 1 GB of working
 space, 3.6 GB per GPU is left: about 28 GB of KV cache in total. At 320 KB per token that is about 87,000 tokens, or 42
 requests of 2,048 tokens. One machine alone (96 GB) can't hold the bf16 weights.
+That is for vLLM. Our engine keeps the embedding and lm_head whole, about 1.6 GB more per GPU, which leaves about 16 GB of KV
+cache in total.
 
 **Workloads (fixed before the run, same token ids for every layout)**
 1. The 100 requests of the single-GPU engine comparison (about 617 tokens in, 58 out), all at once.
@@ -66,6 +70,9 @@ Expected conclusion: TP inside a machine and PP between machines wins clearly, a
 in time per token and in cost.
 
 ## Before the first session
+- [x] TP in our engine, passing on CPU (2026-12-23)
+- [ ] G1b on 2 and 4 real GPUs: the first thing session A runs
+- [ ] PP in our engine (D1b), before session B
 - [ ] Meta's licence for Llama-3.3-70B-Instruct accepted on Hugging Face (separate from the 8B's)
 - [ ] vCPU limit for running on-demand G instances raised from 48 to 96. Session A fits in 48
 - [ ] Confirmed from AWS itself: price, local disk size, network adapter (EFA) support, and zones that offer g6.12xlarge
@@ -80,6 +87,8 @@ in time per token and in cost.
 | Buffer for a failed launch | | | about $25 |
 | **Total** | | | **about $50, at most $75** |
 
+The times were estimated for vLLM alone. Running both engines adds to them; re-estimate when the scripts exist.
+
 Go / no-go: session B starts only if every layout in session A passed its correctness check. B1 starts only if B0's all-reduce
 test and the 8B both ran across the two machines.
 
@@ -87,5 +96,5 @@ test and the 8B both ran across the two machines.
 Not run.
 
 ## What it motivates next
-D1 and D1b in our own engine, checked against A2 and B1. Then Moonlight-16B on one g6.12xlarge (MLA and experts, K1 to K3),
+Moonlight-16B on one g6.12xlarge (MLA and experts, K1 to K3),
 and Kimi K2 in one booked session on 8 H200s.

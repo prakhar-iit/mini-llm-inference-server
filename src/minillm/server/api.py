@@ -168,12 +168,14 @@ def create_app(model_dir: str, device: str = "auto", max_model_len: int | None =
                timeline_log_path: str | None = None, max_batch_size: int = 8,
                max_num_batched_tokens: int | None = None, max_waiting: int = 64,
                kv_cache_gb: float | None = None, attention_backend: str = "torch_ref",
-               gpu_memory_utilization: float = 0.9, enable_prefix_caching: bool = True) -> FastAPI:
+               gpu_memory_utilization: float = 0.9, enable_prefix_caching: bool = True,
+               tensor_parallel_size: int = 1) -> FastAPI:
     from pathlib import Path
 
     from ..model.config import LlamaConfig
 
     config = LlamaConfig.from_pretrained(model_dir)
+    config.shard(tensor_parallel_size)  # fails here, not in the engine processes, if the model can't be split so
     max_len = max_model_len or min(config.max_position_embeddings, 8192)
     model_name = served_model_name or Path(model_dir).name
     try:
@@ -189,7 +191,8 @@ def create_app(model_dir: str, device: str = "auto", max_model_len: int | None =
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         engine = EngineClient(model_dir, device, max_len, step_log_path, max_batch_size, max_num_batched_tokens,
-                              kv_cache_gb, attention_backend, gpu_memory_utilization, enable_prefix_caching)
+                              kv_cache_gb, attention_backend, gpu_memory_utilization, enable_prefix_caching,
+                              tensor_parallel_size)
         state["engine"] = engine
         await engine.start()
         yield
@@ -225,7 +228,8 @@ def create_app(model_dir: str, device: str = "auto", max_model_len: int | None =
         return {"object": "list", "data": [{"id": model_name, "object": "model", "owned_by": "minillm",
                                             "max_model_len": max_len, "max_batch_size": max_batch_size,
                                             "max_waiting": max_waiting,
-                                            "prefix_caching": enable_prefix_caching}]}
+                                            "prefix_caching": enable_prefix_caching,
+                                            "tensor_parallel_size": tensor_parallel_size}]}
 
     @app.get("/metrics")
     async def prometheus():

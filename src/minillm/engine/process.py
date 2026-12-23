@@ -3,6 +3,9 @@
 Loop: drain incoming messages (non-blocking while there is work, a short blocking poll when idle),
 run one engine step, send its outputs. Nothing here touches HTTP or text, so the GPU loop never waits
 on the frontend.
+
+With tensor parallelism (D1) the frontend starts this once per GPU: rank 0 runs the loop, the others run
+`worker.run_worker`.
 """
 
 from __future__ import annotations
@@ -20,8 +23,10 @@ from ..attention import get_backend
 from ..cache.paged import BLOCK_SIZE, PagedKVCache
 from ..device import select_device
 from ..model.loader import load_model
+from ..parallel import TensorParallel
 from .core import DEFAULT_MAX_NUM_BATCHED_TOKENS, EngineCore
 from .protocol import Abort, AddRequest, Ready, RequestOutput, StepOutputs, decode, encode
+from .worker import StepBroadcaster, run_worker
 
 IDLE_POLL_MS = 50
 
@@ -39,16 +44,36 @@ def run_engine_process(
     attention_backend: str = "torch_ref",
     gpu_memory_utilization: float = 0.9,
     enable_prefix_caching: bool = True,
+    tp_rank: int = 0,
+    tp_size: int = 1,
+    tp_dir: str | None = None,  # where the ranks of one engine find each other
 ) -> None:
     info = select_device(device)
-    model = load_model(model_dir, info.device, info.dtype, backend=get_backend(attention_backend))
-    kv_bytes = kv_pool_bytes(model, info.device, kv_cache_gb, gpu_memory_utilization,
+    dev = info.device
+    if tp_size > 1:
+        if dev.type == "mps":
+            raise RuntimeError("tensor parallelism needs one CUDA GPU per rank (or cpu, for tests)")
+        if dev.type == "cuda":
+            if torch.cuda.device_count() < tp_size:
+                raise RuntimeError(f"{tp_size} GPUs requested, {torch.cuda.device_count()} found")
+            dev = torch.device("cuda", tp_rank)
+            torch.cuda.set_device(dev)
+        else:
+            torch.set_num_threads(max(1, torch.get_num_threads() // tp_size))  # the ranks share the CPU's cores
+    tp = TensorParallel.init(tp_rank, tp_size, dev.type, f"file://{tp_dir}/group")
+    model = load_model(model_dir, dev, info.dtype, backend=get_backend(attention_backend), tp=tp)
+    # Every rank profiles the same step at the same time, so its all-reduces line up.
+    kv_bytes = kv_pool_bytes(model, dev, kv_cache_gb, gpu_memory_utilization,
                              max_num_batched_tokens or DEFAULT_MAX_NUM_BATCHED_TOKENS)
-    num_blocks = PagedKVCache.blocks_for_bytes(model.config, info.dtype, kv_bytes)
+    num_blocks = tp.min(PagedKVCache.blocks_for_bytes(model.config, info.dtype, kv_bytes), dev)
+    plans = [f"ipc://{tp_dir}/worker{r}" for r in range(1, tp_size)]
+    if tp_rank > 0:
+        return run_worker(model, PagedKVCache(model.config, num_blocks, dev, info.dtype), plans[tp_rank - 1])
     core = EngineCore(model, max_model_len, step_log=step_log_path is not None, max_batch_size=max_batch_size,
                       max_num_batched_tokens=max_num_batched_tokens, num_kv_blocks=num_blocks,
-                      enable_prefix_caching=enable_prefix_caching, model_id=model_id(model_dir))
-    print(f"minillm engine: {attention_backend} attention, KV pool {kv_bytes / 2**30:.2f} GiB = {num_blocks} blocks "
+                      enable_prefix_caching=enable_prefix_caching, model_id=model_id(model_dir),
+                      workers=StepBroadcaster(plans) if plans else None)
+    print(f"minillm engine: {tp_size} GPU(s), {attention_backend} attention, KV pool per GPU {kv_bytes / 2**30:.2f} GiB = {num_blocks} blocks "
           f"× {BLOCK_SIZE} tokens ({num_blocks * BLOCK_SIZE} tokens)", file=sys.stderr, flush=True)
 
     ctx = zmq.Context()
@@ -91,7 +116,7 @@ def model_id(model_dir: str) -> str:
 def kv_pool_bytes(model, device, kv_cache_gb: float | None, utilization: float, profile_tokens: int) -> int:
     """The paged pool's size (decision 7). Given explicitly, or (CUDA) what's left of `utilization` × GPU memory
     after the weights and the activations of the largest step, measured with one profiling forward at startup.
-    Elsewhere the default is 1 GiB."""
+    Elsewhere the default is 1 GiB. With tensor parallelism all of this is per GPU."""
     if kv_cache_gb is not None:
         return int(kv_cache_gb * 2**30)
     if device.type != "cuda":

@@ -98,7 +98,10 @@ check:["Why does using the same client for both engines matter?"]});
 D({unit:"2",n:"16",title:"Multi-GPU dev hardware",status:"decided",
 choice:"g6.12xlarge (4× L4, PCIe) for D1–D3 correctness; performance numbers only on the p5.48xlarge (8× H100, NVLink). Settled by decision 25.",why:"Develop multi-GPU code cheaply; PCIe without NVLink gives the wrong all-reduce cost, so it never produces performance numbers."});
 
-M({unit:"2",id:"m14",n:14,title:"Tensor parallelism",tags:["D1","G1"],status:"planned",
+D({unit:"2",n:"26",title:"Tensor parallelism in our engine",status:"decided",
+choice:"Split the heads and the MLP width across GPUs, with an all-reduce after attention and after the MLP. One process per GPU. Rank 0 keeps the scheduler and picks the tokens; it sends each step to the others, which repeat it on their share.",why:"Workers take no decisions, so GPUs can't disagree about a token or a KV block, and the scheduler, paging and prefix cache stay as they were."});
+
+M({unit:"2",id:"m14",n:14,title:"Tensor parallelism",tags:["D1","G1"],status:"ready",
 obj:["Split attention and MLP across GPUs","Count the all-reduces per layer","Explain why TP buys latency, not efficiency"],
 lesson:`<p><b>Tensor parallelism</b> (Megatron-LM) splits each layer's weight matrices across GPUs. The first matrix of a block is split by columns, so each GPU computes part of the output (half the attention heads, half the MLP width). The second is split by rows, so each GPU produces a partial sum, and an <b>all-reduce</b> adds them. That is two all-reduces per layer, on the critical path of every step.</p>
 <p>Each GPU now reads 1/TP of the weights, so the decode floor drops, but the all-reduces add fixed latency and per-GPU throughput falls. Every run must match TP=1 within tolerance (G1).</p>`,
@@ -109,17 +112,17 @@ example:`<b>Worked example</b>8B at TP=4 on NVLink: each GPU reads 4 GB, so the 
 diag:"tp",
 predict:["Decode latency at TP=1/2/4 on the p5.48xlarge.","Share of step time in all-reduce at TP=4, NVLink vs PCIe.","Per-GPU throughput at TP=4 relative to TP=1."],
 lab:{name:"D1 · TP scaling",why:"Learn what splitting a model buys and costs before using it at scale.",
-spec:[["Correctness","g6.12xlarge (4× L4), NCCL"],["Performance","p5.48xlarge (8× H100, NVLink)"],["Model","Llama-3.1-8B"],["Gates","G1b vs TP=1"]],
+spec:[["Correctness","g6.12xlarge (4× L4), NCCL"],["Performance","p5.48xlarge (8× H100, NVLink)"],["Model","Llama-3.1-8B"],["Command","python -m minillm.server --model-dir models/Llama-3.1-8B --attention-backend flashinfer --tensor-parallel-size 4"],["Gates","G1a on CPU: passed. G1b vs TP=1 on GPUs: not run"]],
 metrics:[["Latency vs TP",""],["Per-GPU throughput vs TP",""],["All-reduce share of step","From Nsight Systems"]],
 expected:"Latency falls with TP; per-GPU efficiency falls too; all-reduce share grows with TP and is much larger without NVLink."},
 learn:"TP buys latency with interconnect bandwidth. It belongs where bandwidth is high: inside a node.",
-next:"Optionally, pipeline stages; then replicas and routing.",
+next:"Pipeline stages; then replicas and routing.",
 check:["Why two all-reduces per layer rather than one?"]});
 
-D({unit:"2",n:"13",title:"Pipeline-parallelism gap",status:"open",
-choice:"Options: build D1b (2-stage PP) in the mini server, or run N2's TP+PP layout on vLLM as a measurement only.",why:"N2 compares TP=16 with TP=8 + PP=2; PP must exist somewhere for that study."});
+D({unit:"2",n:"13",title:"Pipeline-parallelism gap",status:"decided",
+choice:"Build D1b (2-stage PP) in the mini server, before N1's two-machine session. vLLM runs the same layouts for comparison. Settled by decision 26.",why:"Building it is how you learn it, and the 70B in bf16 can't run on two 4-GPU machines without a layout that spans them."});
 
-M({unit:"2",id:"m15",n:15,title:"Pipeline parallelism (optional)",tags:["D1b"],status:"optional",
+M({unit:"2",id:"m15",n:15,title:"Pipeline parallelism",tags:["D1b"],status:"planned",
 obj:["Split layers into stages","Predict the bubble fraction"],
 lesson:`<p><b>Pipeline parallelism</b> gives each GPU a contiguous slice of layers. Activations pass from stage to stage, so communication is small and point-to-point, which suits slow links. The cost is the <b>bubble</b>: stages sit idle while the pipeline fills and drains. Splitting a batch into micro-batches keeps more stages busy.</p>`,
 formula:`bubble fraction ≈ (stages − 1) ÷ (micro-batches + stages − 1)`,

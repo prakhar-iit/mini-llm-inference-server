@@ -86,8 +86,8 @@ step that follows it. A milestone is done when its tests pass and its study note
 19. S11 own engine vs vLLM; rerun S0–S10 on the H100 (p5.4xlarge); R4 again → **ship v1.1**
 
 **Phase 2 — Distributed, one node**
-20. ⚑ 16 Multi-GPU dev hardware → D1 Tensor parallelism
-21. ⚑ 13 Pipeline-parallelism gap → D1b (optional)
+20. ⚑ 16 Multi-GPU dev hardware → D1 Tensor parallelism *(code written 2026-12-23, ahead of N1; decision 26)*
+21. ⚑ 13 Pipeline-parallelism gap → D1b (needed for N1's two-machine session; decision 26)
 22. ⚑ 10, 11 Systems language, router state → D2 Router
 23. ⚑ 14 KV transfer → D3 P/D disaggregation
 24. ⚑ 12, 19 Session API, tier eviction → D4 KV tiering
@@ -128,7 +128,7 @@ D5, N1–N4, P2 and P4 are the first to cut. Phase 5 is a capstone; applications
   - **Moonlight-16B-A3B**, Moonshot's own small model on the same architecture.
   - **Kimi K2.x**: 1T total parameters, 32B active.
 
-**Development environment — EC2 only, same code everywhere (revised 2026-11-14):** the MacBook is
+**Development environment — EC2 only, same code everywhere (revised 2026-11-14; CPU tests may also run in a cloud session, 2026-12-23):** the MacBook is
 an editor; nothing runs on it.
 1. **g6.xlarge (1× L4) and g6.12xlarge (4× L4) — development and the CUDA path.**
    - `pytest` and smoke runs of every study script (tiny configs or the 8B with small settings). No study numbers.
@@ -323,7 +323,7 @@ Every step reruns G1 against the single-GPU engine: distributed output must matc
 | Order | ⚑ Decide first | # | Build | Study | What it demonstrates |
 |---|---|---|---|---|---|
 | 1 | 16 | D1 | **Tensor parallelism** across 2–4 GPUs (column/row split, NCCL all-reduce) | Latency vs per-GPU throughput at TP=1/2/4; share of step time in all-reduce | Two all-reduces per layer; TP buys latency, not efficiency |
-| 2 | 13 | D1b | *(Optional)* **Pipeline parallelism**, 2 stages. Skip if decision 13 says run N2 on vLLM instead | Bubble fraction vs micro-batch count | Sets up N2's TP vs TP+PP comparison |
+| 2 | 13 | D1b | **Pipeline parallelism**, 2 stages, in our engine (decision 26), before N1's two-machine session | Bubble fraction vs micro-batch count | Sets up N2's TP vs TP+PP comparison |
 | 3 | 10, 11 | D2 | **Multi-replica + router**: round-robin vs least-loaded vs prefix/session-aware | Workload C at rising load: hit rate, p99 TTFT, goodput per policy | Cache-aware routing; the agent-serving differentiator |
 | 4 | 14 | D3 | **Prefill/decode disaggregation**: prefill on one GPU, decode on another, KV transfer between them | SLO attainment vs colocated **with chunked prefill** (M7) | When separating the phases pays (DistServe-style), and when transfer cost eats it |
 | 5 | 12, 19 | D4 | **KV-cache tiering, single node**: offload idle KV (e.g. during agent tool calls) HBM → CPU DRAM → local NVMe, restore on resume | Fetch-vs-recompute crossover per tier and prompt length | Ties directly to patent US12547545B2 (HA via in-memory cache). Phase 3 takes it cluster-wide |
@@ -347,7 +347,7 @@ disaggregation across nodes. Each experiment below either confirms the rule or f
 
 | # | Build / experiment | What it demonstrates |
 |---|---|---|
-| N1 | **Llama 70B on two g6.12xlarge (8× L4)** with vLLM, over the ordinary network: all-reduce tests, TP=4 inside each machine with PP=2 between them, then TP=8 across both to watch it crawl. Starts with the 8B on one machine. Runs next, ahead of the rest of Phases 1b and 2 (2026-12-23). Plan and predictions: [N1 note](studies/N1-70b-on-two-l4-nodes.md) | Multi-node launch, TP and PP, network cost, failure modes — for about $50, not on p5 time |
+| N1 | **Llama 70B on two g6.12xlarge (8× L4)** with our engine and vLLM, over the ordinary network: all-reduce tests, TP=4 inside each machine with PP=2 between them, then TP=8 across both to watch it crawl. Starts with the 8B on one machine. Runs next, ahead of the rest of Phases 1b and 2 (2026-12-23). Plan and predictions: [N1 note](studies/N1-70b-on-two-l4-nodes.md) | Multi-node launch, TP and PP, network cost, failure modes — for about $50, not on p5 time |
 | N2 | **Parallelism layout on 2× p5.48xlarge over EFA**: 70B model, TP=16 vs TP=8 + PP=2 | Why TP stops at the node boundary; pipeline bubbles vs all-reduce cost |
 | N3 | **Cross-node P/D disaggregation** (extends D3): prefill on node A, decode on node B, KV shipped over EFA | Prediction: 70B with fp8 KV ≈ 160 KB/token, so an 8K prompt ≈ 1.3 GB → ~26 ms on p4d, ~3 ms on p5, vs hundreds of ms to recompute (bf16 KV doubles the transfer). Moving bytes beats recomputing for long prompts; for short ones, fixed transfer overhead can flip it. Find the crossover |
 | N4 | **Replicas on both nodes behind the D2 router**, with cross-node cache-aware routing | Routing to where the prefix already lives vs load balance; the cost of a cross-node cache miss |
@@ -477,7 +477,7 @@ decided late, so settle it before writing M2.
 | # | Open decision | Options | Recommendation |
 |---|---|---|---|
 | 16 | **Multi-GPU dev hardware** (before D1) | Develop on the p4/p5 vs a cheap multi-GPU box | **Decided 2026-11-14 (decision 25):** g6.12xlarge (4× L4, PCIe) for correctness of D1–D3. No NVLink, so performance numbers only on the p5.48xlarge |
-| 13 | **Pipeline parallelism gap** (before D1b) | N2 compares TP=16 vs TP=8+PP=2, but PP is never built | Add D1b (pipeline parallelism, 2 stages) to the mini server, or run N2 on vLLM explicitly as a measurement, not a build |
+| 13 | **Pipeline parallelism gap** (before D1b) | N2 compares TP=16 vs TP=8+PP=2, but PP is never built | **Decided 2026-12-23 (decision 26):** build D1b in the mini server; vLLM runs beside it for comparison |
 | 10 | **Systems language** (before D2) | Go (llm-d, Kubernetes) vs Rust (SGLang router, Dynamo core) | Decide before D2; the router is where it's used |
 | 11 | **Router state and tokenization** (before D2) | Router keeps an approximate radix tree per replica (SGLang) vs replicas publish KV block events (llm-d, Dynamo); tokenize in router vs route on text | KV events: exact, and it becomes P1's global index unchanged. Tokenize in the router so hashes match decision 8 |
 | 14 | **KV transfer mechanism** (before D3) | Intra-node: CUDA IPC / NCCL send-recv. Inter-node: NCCL over EFA, NIXL, UCX, or gRPC via CPU | NCCL send/recv for D3 (simplest), then NIXL for N3/P1 to match what Dynamo and llm-d use |

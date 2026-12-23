@@ -72,6 +72,53 @@ def test_kernel_on_a_decode_only_step(name):
                                atol=2e-2, rtol=2e-2)
 
 
+def g1b_sequences():
+    """Eight sequences of very different lengths, each ending in 24 fixed tokens to feed one at a time."""
+    rng = random.Random(0)
+    seqs = [[rng.randrange(3, 128000) for _ in range(n + 24)] for n in (12, 200, 57, 1, 640, 33, 90, 8)]
+    return seqs, [len(t) - 24 for t in seqs]
+
+
+@torch.inference_mode()
+def paged_logits(model, seqs, prompt_lens):
+    """Teacher-forced logits through the engine's path: one batched prefill of the prompts, then decode steps."""
+    from minillm.cache.paged import BLOCK_SIZE, PagedKVCache
+
+    device = next(model.parameters()).device
+    cache = PagedKVCache(model.config, 512, device, torch.bfloat16)
+    blocks = [list(range(i * 64, i * 64 + 64)) for i in range(len(seqs))]
+    cached, upto, out = [0] * len(seqs), list(prompt_lens), []
+    for _ in range(25):
+        meta = AttentionMetadata.build([SeqStep(c, u - c, b) for c, u, b in zip(cached, upto, blocks)],
+                                       BLOCK_SIZE, device)
+        ids = torch.tensor([[t for s, c, u in zip(seqs, cached, upto) for t in s[c:u]]], device=device)
+        out.append(model(ids, kv_cache=cache.step(meta), last_index=meta.logits_index)[:, 0].float().cpu())
+        cached, upto = upto, [u + 1 for u in upto]
+    del model, cache
+    torch.cuda.empty_cache()
+    return out
+
+
+@torch.inference_mode()
+def hf_noise(model_dir, seqs, prompt_lens):
+    """How far HF's own bf16 logits move between batch 1 and batch 8 (decision 4)."""
+    from transformers import LlamaForCausalLM
+
+    from minillm.correctness import drift, teacher_forced_logits
+
+    hf = LlamaForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16).to("cuda").eval()
+
+    def forward(ids, mask):
+        if mask is None:
+            return hf(ids).logits
+        return hf(ids, attention_mask=mask, position_ids=(mask.cumsum(1) - 1).clamp_min(0)).logits
+
+    single, batched = (teacher_forced_logits(forward, seqs, prompt_lens, b, "cuda") for b in (1, len(seqs)))
+    del hf, forward
+    torch.cuda.empty_cache()
+    return drift(single, batched)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("name", KERNELS)
 def test_kernel_model_drift_within_g1b(name):
@@ -81,51 +128,19 @@ def test_kernel_model_drift_within_g1b(name):
     itself gives zero noise, and a limit no bf16 kernel can meet.)"""
     kernel(name)
     from conftest import real_model_dir
-    from minillm.cache.paged import BLOCK_SIZE, PagedKVCache
-    from minillm.correctness import drift, g1b_check, teacher_forced_logits
+    from minillm.correctness import drift, g1b_check
     from minillm.model.loader import load_model
 
     model_dir = real_model_dir()
     if model_dir is None:
         pytest.skip("Llama-3.1-8B not downloaded")
-    rng = random.Random(0)
-    seqs = [[rng.randrange(3, 128000) for _ in range(n + 24)] for n in (12, 200, 57, 1, 640, 33, 90, 8)]
-    prompt_lens = [len(t) - 24 for t in seqs]
+    seqs, prompt_lens = g1b_sequences()
 
-    @torch.inference_mode()
     def logits(backend_name):
-        model = load_model(model_dir, "cuda", torch.bfloat16, backend=get_backend(backend_name))
-        cache = PagedKVCache(model.config, 512, "cuda", torch.bfloat16)
-        blocks = [list(range(i * 64, i * 64 + 64)) for i in range(len(seqs))]
-        cached, out = [0] * len(seqs), []
-        upto = list(prompt_lens)
-        for _ in range(25):
-            meta = AttentionMetadata.build([SeqStep(c, u - c, b) for c, u, b in zip(cached, upto, blocks)],
-                                           BLOCK_SIZE, "cuda")
-            ids = torch.tensor([[t for s, c, u in zip(seqs, cached, upto) for t in s[c:u]]], device="cuda")
-            out.append(model(ids, kv_cache=cache.step(meta), last_index=meta.logits_index)[:, 0].float().cpu())
-            cached, upto = upto, [u + 1 for u in upto]
-        del model, cache
-        torch.cuda.empty_cache()
-        return out
+        return paged_logits(load_model(model_dir, "cuda", torch.bfloat16, backend=get_backend(backend_name)),
+                            seqs, prompt_lens)
 
-    @torch.inference_mode()
-    def hf_noise():
-        from transformers import LlamaForCausalLM
-
-        hf = LlamaForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16).to("cuda").eval()
-
-        def forward(ids, mask):
-            if mask is None:
-                return hf(ids).logits
-            return hf(ids, attention_mask=mask, position_ids=(mask.cumsum(1) - 1).clamp_min(0)).logits
-
-        single, batched = (teacher_forced_logits(forward, seqs, prompt_lens, b, "cuda") for b in (1, len(seqs)))
-        del hf, forward
-        torch.cuda.empty_cache()
-        return drift(single, batched)
-
-    noise = hf_noise()
+    noise = hf_noise(model_dir, seqs, prompt_lens)
     ref = logits("torch_ref")
     result = g1b_check(noise, drift(ref, logits(name)))
     print(f"\nG1b {name} vs torch_ref: {result}")

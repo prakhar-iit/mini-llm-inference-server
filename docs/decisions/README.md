@@ -17,7 +17,7 @@ decision is made (the plan's "Implementation order" shows where each one is need
 | 10 | Systems language (Go / Rust) | D2 | | |
 | 11 | Router state and tokenization | D2 | | |
 | 12 | Session / agent API contract | D4 | | |
-| 13 | Pipeline parallelism gap | N2 | | |
+| 13 | Pipeline parallelism gap | N1 | Build D1b in our engine; vLLM only for comparison (settled by [decision 26](26-tensor-parallelism.md)) | 2026-12-23 |
 | 14 | KV transfer mechanism | D3 | | |
 | 15 | Failure model | D5 | | |
 | 16 | Multi-GPU dev hardware | D1 | g6.12xlarge (4× L4) for D1–D3 correctness; performance only on the p5.48xlarge (settled by [decision 25](25-measurement-hardware.md)) | 2026-11-14 |
@@ -28,3 +28,4 @@ decision is made (the plan's "Implementation order" shows where each one is need
 | 21 | Budget per phase | Phase 0 | | |
 | 24 | Phase 5 choices (checkpoint, hardware, EFA all-to-all, weights, budget) | K3 | | |
 | 25 | Measurement hardware per experiment | v1 GPU session | One GPU per chain of studies, one model (8B): L4 g6.xlarge (dev, tests, smoke runs only), 1× H100 p5.4xlarge (Phase 1 official), 8× H100 p5.48xlarge (Phases 2–4), p5en (Kimi K2); remeasure the baseline when the GPU changes ([note](25-measurement-hardware.md)) | 2026-11-14 |
+| 26 | Tensor parallelism in our engine | D1 | Heads and MLP split, two all-reduces per layer; one process per GPU; rank 0 schedules and samples, workers repeat its steps ([note](26-tensor-parallelism.md)) | 2026-12-23 |

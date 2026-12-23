@@ -1,4 +1,4 @@
-"""The frontend's handle on the engine process: start it, send requests, route outputs back.
+"""The frontend's handle on the engine process (one per GPU with tensor parallelism; it talks to rank 0 only): start it, send requests, route outputs back.
 
 One background task reads every StepOutputs message from the engine and puts each RequestOutput on
 the queue of the request it belongs to. `generate()` is an async iterator per request; if its consumer
@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing as mp
+import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable
-from pathlib import Path
 
 import zmq
 import zmq.asyncio
@@ -29,7 +29,7 @@ class EngineClient:
                  step_log_path: str | None = None, max_batch_size: int = 1,
                  max_num_batched_tokens: int | None = None, kv_cache_gb: float | None = None,
                  attention_backend: str = "torch_ref", gpu_memory_utilization: float = 0.9,
-                 enable_prefix_caching: bool = True) -> None:
+                 enable_prefix_caching: bool = True, tensor_parallel_size: int = 1) -> None:
         self._ipc_dir = tempfile.mkdtemp(prefix="minillm-")
         in_addr, out_addr = f"ipc://{self._ipc_dir}/in", f"ipc://{self._ipc_dir}/out"
         self._ctx = zmq.asyncio.Context()
@@ -38,13 +38,14 @@ class EngineClient:
         self._from_engine = self._ctx.socket(zmq.PULL)
         self._from_engine.bind(out_addr)
         # spawn, not fork: a forked child would inherit the parent's torch/MPS state.
-        self._proc = mp.get_context("spawn").Process(
+        self._procs = [mp.get_context("spawn").Process(
             target=run_engine_process,
             args=(model_dir, device, in_addr, out_addr, max_model_len, step_log_path, max_batch_size,
                   max_num_batched_tokens, kv_cache_gb, attention_backend, gpu_memory_utilization,
-                  enable_prefix_caching),
-            daemon=True, name="minillm-engine")
-        self._proc.start()
+                  enable_prefix_caching, rank, tensor_parallel_size, self._ipc_dir),
+            daemon=True, name=f"minillm-engine-{rank}") for rank in range(tensor_parallel_size)]
+        for p in self._procs:
+            p.start()
         self._queues: dict[str, asyncio.Queue[RequestOutput]] = {}
         # Requests whose consumer left: the engine's final "abort" output still arrives and must be counted.
         self._abandoned: dict[str, Callable[[RequestOutput], None]] = {}
@@ -57,8 +58,9 @@ class EngineClient:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
         while True:
-            if not self._proc.is_alive():
-                raise EngineDeadError(f"engine process exited with code {self._proc.exitcode} while loading")
+            if not self.is_alive():
+                codes = [p.exitcode for p in self._procs if not p.is_alive()]
+                raise EngineDeadError(f"engine process exited with code {codes[0]} while loading")
             if await self._from_engine.poll(500):
                 msg = decode(await self._from_engine.recv())
                 if isinstance(msg, Ready):
@@ -70,7 +72,7 @@ class EngineClient:
         return self.ready
 
     def is_alive(self) -> bool:
-        return self._proc.is_alive()
+        return all(p.is_alive() for p in self._procs)  # one missing GPU stops the whole model
 
     async def _read_outputs(self) -> None:
         while True:
@@ -89,7 +91,7 @@ class EngineClient:
                        on_abandoned: Callable[[RequestOutput], None] | None = None) -> AsyncIterator[RequestOutput]:
         """Yield the request's outputs until it finishes. If the consumer stops early, the request is aborted
         and `on_abandoned` receives the engine's final output when it arrives (for metrics and logs)."""
-        if not self._proc.is_alive():
+        if not self.is_alive():
             raise EngineDeadError("engine process is not running")
         q: asyncio.Queue[RequestOutput] = asyncio.Queue()
         self._queues[req.req_id] = q
@@ -114,10 +116,9 @@ class EngineClient:
     async def shutdown(self) -> None:
         if self._reader:
             self._reader.cancel()
-        if self._proc.is_alive():
-            self._proc.terminate()
-            self._proc.join(timeout=10)
+        for p in self._procs:
+            p.terminate()
+        for p in self._procs:
+            p.join(timeout=10)
         self._ctx.destroy(linger=0)
-        for name in ("in", "out"):
-            Path(self._ipc_dir, name).unlink(missing_ok=True)
-        Path(self._ipc_dir).rmdir()
+        shutil.rmtree(self._ipc_dir, ignore_errors=True)

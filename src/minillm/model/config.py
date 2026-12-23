@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,16 @@ class LlamaConfig:
     def num_kv_groups(self) -> int:
         """Query heads per KV head (GQA)."""
         return self.num_attention_heads // self.num_key_value_heads
+
+    def shard(self, size: int) -> LlamaConfig:
+        """The shapes one GPU holds when `size` GPUs share the model (D1): 1/size of the heads, of the KV heads and
+        of the MLP width. head_dim and hidden_size stay whole."""
+        for name in ("num_attention_heads", "num_key_value_heads", "intermediate_size"):
+            if getattr(self, name) % size:
+                raise ValueError(f"{name}={getattr(self, name)} can't be split across {size} GPUs")
+        return replace(self, num_attention_heads=self.num_attention_heads // size,
+                       num_key_value_heads=self.num_key_value_heads // size,
+                       intermediate_size=self.intermediate_size // size)
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> LlamaConfig:

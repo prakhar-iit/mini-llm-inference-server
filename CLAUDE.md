@@ -6,6 +6,8 @@ An LLM inference server built one optimization at a time, with a study per miles
 ## Where things run
 - **EC2 only.** The MacBook is an editor. Don't run tests, smoke runs or studies on it, and don't
   propose Mac/MPS runs.
+- **Exception: correctness tests on CPU** (`pytest` without `-m slow`, tiny models) may also run in a cloud session's
+  container (2026-12-23). No smoke runs, studies or timings there.
 - Llama-3.1-8B is the model for every study (the 1B only as M10's draft and S8's small model).
 - g6.xlarge / g6.12xlarge (L4) for development, `pytest` and smoke runs, never for study numbers;
   p5.4xlarge (1× H100) for Phase 1 official numbers, p5.48xlarge (8× H100) for Phases 2–4, p5en for

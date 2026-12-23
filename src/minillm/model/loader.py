@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import torch
-from safetensors.torch import load_file
+from safetensors import safe_open
 
 from ..attention import AttentionBackend
+from ..parallel import TensorParallel
 from .config import LlamaConfig
 from .llama import LlamaForCausalLM
 
@@ -38,21 +39,25 @@ def load_model(
     device: torch.device | str = "cpu",
     dtype: torch.dtype = torch.bfloat16,
     backend: AttentionBackend | None = None,
+    tp: TensorParallel | None = None,
 ) -> LlamaForCausalLM:
     """Build the model from `model_dir` (config.json + *.safetensors) on `device` in `dtype`.
 
     The model is built on the meta device (shapes only, no memory) and the loaded tensors become its
     parameters, so the weights exist once, already in `dtype`. Allocating real parameters first would
     hold two copies (and an fp32 one at that), which on an 8 GB Mac silently corrupted weights on MPS.
+    With `tp`, each GPU reads only its own share of the split weights from disk (D1).
     """
     model_dir = Path(model_dir)
     config = LlamaConfig.from_pretrained(model_dir)
     with torch.device("meta"):
-        model = LlamaForCausalLM(config, backend)
+        model = LlamaForCausalLM(config, backend, tp)
 
     state_dict: dict[str, torch.Tensor] = {}
     for f in sorted(model_dir.glob("*.safetensors")):
-        state_dict.update(load_file(f, device=str(device)))
+        with safe_open(f, framework="pt", device=str(device)) as weights:
+            for name in weights.keys():
+                state_dict[name] = model.tp.shard(name, weights.get_slice(name))
     if not state_dict:
         raise FileNotFoundError(f"no *.safetensors in {model_dir}")
     load_state_dict(model, {k: v.to(dtype) for k, v in state_dict.items()}, assign=True)
@@ -66,10 +71,11 @@ def load_model(
     return model.eval()
 
 
-def from_hf_model(hf_model, backend: AttentionBackend | None = None) -> LlamaForCausalLM:
+def from_hf_model(hf_model, backend: AttentionBackend | None = None,
+                  tp: TensorParallel | None = None) -> LlamaForCausalLM:
     """Build our model from an in-memory HF `LlamaForCausalLM` (tests use a tiny random one)."""
     config = LlamaConfig.from_dict(hf_model.config.to_dict())
     p = next(hf_model.parameters())
-    model = LlamaForCausalLM(config, backend).to(device=p.device, dtype=p.dtype)
-    load_state_dict(model, hf_model.state_dict())
+    model = LlamaForCausalLM(config, backend, tp).to(device=p.device, dtype=p.dtype)
+    load_state_dict(model, {k: model.tp.shard(k, v) for k, v in hf_model.state_dict().items()})
     return model.eval()

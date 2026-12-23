@@ -24,8 +24,10 @@ def main() -> None:
     parser.add_argument("--timeline-log", default=None, help="write per-request timelines (JSONL) here")
     parser.add_argument("--max-batch-size", type=int, default=8,
                         help="requests running at once; 1 = M2 behaviour")
+    parser.add_argument("--tensor-parallel-size", type=int, default=1,
+                        help="split the model across this many GPUs of this machine (D1)")
     parser.add_argument("--kv-cache-gb", type=float, default=None,
-                        help="size of the paged KV pool, shared by all requests (default: 1 GiB; on CUDA, what "
+                        help="size of the paged KV pool on each GPU, shared by all requests (default: 1 GiB; on CUDA, what "
                              "--gpu-memory-utilization leaves after weights and activations)")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
     parser.add_argument("--attention-backend", default="torch_ref", choices=["torch_ref", "flashinfer", "flash_attn"],
@@ -40,7 +42,7 @@ def main() -> None:
     app = create_app(args.model_dir, args.device, args.max_model_len, args.served_model_name,
                      args.step_log, args.timeline_log, args.max_batch_size, args.max_num_batched_tokens,
                      args.max_waiting, args.kv_cache_gb, args.attention_backend, args.gpu_memory_utilization,
-                     not args.no_prefix_caching)
+                     not args.no_prefix_caching, args.tensor_parallel_size)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
