@@ -27,6 +27,8 @@ import sys
 import time
 from pathlib import Path
 
+import per_request
+
 REPO = Path(__file__).resolve().parent.parent
 RESULTS = REPO / "results"
 ADDS = {"m0": "no KV cache", "m1": "+ KV cache", "m2": "+ server engine", "m3": "+ static batching",
@@ -217,7 +219,7 @@ def main() -> None:
     workload.write_text(json.dumps(reqs))
     print(f"ladder: {len(reqs)} requests, {sum(len(r['prompt']) for r in reqs)} prompt tokens ({args.shared} shared by "
           f"all), {sum(r['output'] for r in reqs)} output tokens, {args.kv_gb} GiB of KV", flush=True)
-    rows, device = [], ""
+    rows, requests, device = [], [], ""
     for engine in args.engines.split(","):
         tree = REPO.parent / f"minillm-{engine[:2]}"
         if not tree.exists():
@@ -232,6 +234,8 @@ def main() -> None:
         device = res["device"]
         r = summarize(engine, res)
         rows.append(r)
+        requests += [per_request.row(engine, 0, *x) for x in res["rows"]]  # every request is queued at t=0
+        per_request.write(RESULTS / f"ladder_{args.tag}_requests.csv", requests)
         prev = f"  {r['tok_s'] / rows[-2]['tok_s']:5.2f}× {rows[-2]['engine']}" if len(rows) > 1 else ""
         print(f"  {engine:<5}{ADDS[engine]:<22}{r['tok_s']:8.1f} tok/s  {r['wall_s']:7.1f} s (prefill {r['prefill_s']:6.1f}, "
               f"decode {r['decode_s']:6.1f})  TTFT mean {r['ttft_mean_ms'] / 1e3:6.1f} s  TPOT {r['tpot_mean_ms']:6.1f} ms  "

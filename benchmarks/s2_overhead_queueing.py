@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import per_request  # noqa: E402
 from client import SLOS, RequestRecord, _http, run_requests, send_request, summarize  # noqa: E402
 from client import stage_ms as mean_stages  # noqa: E402
 from workloads import TokenSource, random_requests  # noqa: E402
@@ -85,12 +86,14 @@ def main() -> None:
     service_s = statistics.fmean((r.timeline["finished"] - r.timeline["scheduled"]) / 1e9 for r in svc if r.timeline)
     print(f"Part 2: service time S = {service_s * 1e3:.1f} ms ({args.prompt_len} in, {args.output_len} out); "
           f"capacity 1/S = {1 / service_s:.2f} req/s")
-    rows = []
+    rows, requests = [], []
     for rho in (float(x) for x in args.rhos.split(",")):
         rate = rho / service_s
         specs = random_requests(args.per_rate, args.prompt_len, args.output_len, src)
         recs = asyncio.run(run_requests(args.base_url, specs, rate, 1.0, args.seed))
         measured = [r for r in recs if r.scheduled_s >= args.warmup and r.error is None and r.timeline]
+        requests += [per_request.row(str(rho), r.timeline["queued"], r.timeline["scheduled"], r.timeline["first_token"],
+                                     r.timeline["finished"], r.output_tokens, client_ttft_s=r.ttft_s) for r in measured]
         wait = statistics.fmean((r.timeline["scheduled"] - r.timeline["queued"]) / 1e9 for r in measured)
         predicted = rho * service_s / (2 * (1 - rho)) if rho < 1 else None
         summ = summarize(recs, SLOS["random"], args.warmup)
@@ -106,6 +109,8 @@ def main() -> None:
 
     out = REPO / "results"
     out.mkdir(exist_ok=True)
+    if requests:
+        per_request.write(out / f"s2_{args.tag}_requests.csv", requests)
     with open(out / f"s2_{args.tag}.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["part", "key", "value"])

@@ -31,6 +31,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import per_request  # noqa: E402
 from s1_prefill_decode import GPUS, CostModel, sync  # noqa: E402
 
 from minillm.attention import get_backend  # noqa: E402
@@ -51,8 +52,9 @@ def pct(xs: list[float], p: float) -> float:
     return xs[min(len(xs) - 1, max(0, round(p / 100 * len(xs)) - 1))]
 
 
-def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int) -> dict:
-    """All requests queued at t=0, run to completion. Token times are taken as each step returns."""
+def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int, group: str, requests: list[dict]) -> dict:
+    """All requests queued at t=0, run to completion. Token times are taken as each step returns.
+    Each request's own timings are appended to `requests`."""
     core = EngineCore(model, max_model_len, step_log=True, max_batch_size=max_seqs, num_kv_blocks=num_blocks,
                       max_num_batched_tokens=max(8192, max_model_len))
     for i, (prompt, n) in enumerate(specs):
@@ -67,6 +69,10 @@ def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int) -> dic
             if o.new_token_ids:
                 times.setdefault(o.req_id, []).append(now)
                 first.setdefault(o.req_id, now - t0)
+            if o.finished:
+                t = o.timeline
+                requests.append(per_request.row(group, t["queued"], t["scheduled"], t["first_token"], t["finished"],
+                                                len(times[o.req_id])))
     wall = (time.perf_counter_ns() - t0) / 1e9
     core.check_blocks()  # R3 after every run
     log = core.step_log
@@ -209,9 +215,9 @@ def main() -> None:
               f"so ~{mean_len / args.max_model_len:.1%} of the reservation holds real tokens")
         if slots < 1:
             raise SystemExit("budget too small for one contiguous slot: raise --kv-gb or lower --max-model-len")
-        rows = []
+        rows, requests = [], []
         for mode, max_seqs in (("contiguous-equivalent", slots), ("paged", args.max_seqs)):
-            r = {"mode": mode, **run(model, specs, args.max_model_len, max_seqs, blocks)}
+            r = {"mode": mode, **run(model, specs, args.max_model_len, max_seqs, blocks, mode, requests)}
             rows.append(r)
             print(f"  {mode:<22} running mean {r['mean_running']:6.1f} max {r['max_running']:4d}  "
                   f"{r['output_tok_s']:8.1f} tok/s  preemptions {r['preemptions']}"
@@ -219,20 +225,22 @@ def main() -> None:
                   + (f"  block fill {r['block_fill']:.1%}" if r["block_fill"] else ""))
         print(f"  paged / contiguous throughput: {rows[1]['output_tok_s'] / rows[0]['output_tok_s']:.2f}×")
         write_csv(RESULTS / f"s5_{tag}_memory.csv", rows)
+        per_request.write(RESULTS / f"s5_{tag}_memory_requests.csv", requests)
 
-    pressure = []
+    pressure, requests = [], []
     if "b" not in skip:
         print(f"S5 part B: shrink the pool ({args.requests} requests, cap {args.max_seqs} running)")
         need = -(-(args.prompt_len + args.out_max) // BLOCK_SIZE)
         for frac in (float(x) for x in args.fractions.split(",")):
             n = max(need, int(blocks * frac))
-            r = {"fraction": frac, **run(model, specs, args.max_model_len, args.max_seqs, n)}
+            r = {"fraction": frac, **run(model, specs, args.max_model_len, args.max_seqs, n, str(frac), requests)}
             pressure.append(r)
             print(f"  pool {frac:6.3f} ({n:6d} blocks)  running mean {r['mean_running']:6.1f}  "
                   f"preemptions {r['preemptions']:5d}  recomputed {r['recomputed_tokens']:7d} tok  "
                   f"{r['output_tok_s']:8.1f} tok/s  TTFT p99 {r['ttft_p99_s']:7.2f} s  ITL p99 {r['itl_p99_ms']:7.1f} "
                   f"max {r['itl_max_ms']:7.1f} ms  prefill {r['prefill_s']:.1f} s  decode {r['decode_s']:.1f} s")
         write_csv(RESULTS / f"s5_{tag}_pressure.csv", pressure)
+        per_request.write(RESULTS / f"s5_{tag}_pressure_requests.csv", requests)
 
     kernels = []
     if "c" not in skip:

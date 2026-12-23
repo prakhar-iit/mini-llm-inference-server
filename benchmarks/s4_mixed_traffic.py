@@ -33,6 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import per_request  # noqa: E402
 from client import SLOS, RequestRecord, pct, run_requests, stage_ms  # noqa: E402
 from names import ENGINES  # noqa: E402
 from workloads import TokenSource, mix, random_requests, workload_a, workload_b  # noqa: E402
@@ -86,13 +87,19 @@ def measure(args) -> None:
         pool_a = random_requests(args.pool, *args.a_shape, src)
         pool_b = random_requests(args.pool, *args.b_shape, src)
 
-    rows = []
+    rows, requests = [], []
     for k, rate in enumerate(float(x) for x in args.rates.split(",")):
         labelled = mix(pool_a, pool_b, args.per_rate, args.frac_a, random.Random(args.seed + k))
         classes = [c for c, _ in labelled]
         recs = asyncio.run(run_requests(args.base_url, [s for _, s in labelled], rate, args.cv, args.seed + k))
         row = {"rate": rate, **stats(recs, classes, args.warmup)}
         rows.append(row)
+        for c, r in zip(classes, recs):
+            t = r.timeline or {}
+            if r.scheduled_s >= args.warmup and r.error is None and {"first_token", "finished"} <= t.keys():
+                requests.append(per_request.row(c, t["queued"], t["scheduled"], t["first_token"], t["finished"],
+                                                r.output_tokens, rate=rate, client_ttft_s=r.ttft_s,
+                                                client_tpot_ms=None if r.tpot_s is None else r.tpot_s * 1e3))
         f = lambda key: "    -" if row.get(key) is None else f"{row[key]:7.0f}"  # noqa: E731
         print(f"  rate {rate:5.2f}/s  goodput {row.get('goodput_req_s', 0):5.2f}/s  "
               f"TTFT p99 A {f('a_ttft_p99_ms')} B {f('b_ttft_p99_ms')} ms  "
@@ -105,6 +112,8 @@ def measure(args) -> None:
         w = csv.DictWriter(fh, fieldnames=fields)
         w.writeheader()
         w.writerows(rows)
+    if requests:
+        per_request.write(RESULTS / f"s4_{args.tag}_requests.csv", requests)
     print(f"wrote {path}")
 
 
