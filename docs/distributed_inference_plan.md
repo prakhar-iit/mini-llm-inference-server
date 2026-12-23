@@ -78,7 +78,7 @@ step that follows it. A milestone is done when its tests pass and its study note
 14. One GPU session for everything CUDA-only: M5b and M5c checked against the reference backend under G1b,
     S5 kernel comparison → **R4** soak test → tag and **ship v1**
 
-**Phase 1b — Optimizations → v1.1**
+**Phase 1b — Optimizations → v1.1** *(parked 2026-12-23, with the remaining v1 runs, while N1 goes first)*
 15. M7 Chunked prefill · S7
 16. M8 CUDA graphs · S8
 17. M9 Quantization (G2 is the hard gate here) · S9a/S9b
@@ -122,7 +122,7 @@ D5, N1–N4, P2 and P4 are the first to cut. Phase 5 is a capstone; applications
 **Model ladders (each ladder is one architecture, so the same code runs at every size):**
 - **Dense, Phases 1–4 (Llama):**
   - Develop, test and run every study on **Llama-3.1-8B** (Llama-3.2-1B only as M10's draft and S8's small model).
-  - Use **Llama-3.3-70B** for Phase 3.
+  - Use **Llama-3.3-70B** for Phase 3, N1 on L4s included.
 - **MoE + MLA, Phase 5 (DeepSeek-V3 architecture, which Kimi K2 uses):**
   - Tiny randomly initialized DeepseekV3 config for unit tests.
   - **Moonlight-16B-A3B**, Moonshot's own small model on the same architecture.
@@ -333,7 +333,8 @@ Every step reruns G1 against the single-GPU engine: distributed output must matc
 Phase 2 stays inside one 8-GPU box. This phase crosses the node boundary, where bandwidth drops by an
 order of magnitude and the design rules change.
 
-⚑ **Decision 20 in full before N1/N2** (P-instance quota, Capacity Blocks, placement group, EFA AMI).
+⚑ **Decision 20 in full before N2** (P-instance quota, Capacity Blocks, placement group, EFA AMI). N1 needs only 96 vCPUs of
+G-instance quota.
 
 **Interconnect facts to design around:**
 - **Inside a node:** NVLink ~900 GB/s per GPU.
@@ -346,7 +347,7 @@ disaggregation across nodes. Each experiment below either confirms the rule or f
 
 | # | Build / experiment | What it demonstrates |
 |---|---|---|
-| N1 | **Mechanics on cheap hardware**: 2 inexpensive GPU instances over plain TCP. Launch a 2-node job with Ray or Kubernetes, run NCCL all-reduce tests, then force cross-node TP and watch it crawl | Multi-node launch, NCCL tuning, failure modes — learned for a few dollars, not on p5 time |
+| N1 | **Llama 70B on two g6.12xlarge (8× L4)** with vLLM, over the ordinary network: all-reduce tests, TP=4 inside each machine with PP=2 between them, then TP=8 across both to watch it crawl. Starts with the 8B on one machine. Runs next, ahead of the rest of Phases 1b and 2 (2026-12-23). Plan and predictions: [N1 note](studies/N1-70b-on-two-l4-nodes.md) | Multi-node launch, TP and PP, network cost, failure modes — for about $50, not on p5 time |
 | N2 | **Parallelism layout on 2× p5.48xlarge over EFA**: 70B model, TP=16 vs TP=8 + PP=2 | Why TP stops at the node boundary; pipeline bubbles vs all-reduce cost |
 | N3 | **Cross-node P/D disaggregation** (extends D3): prefill on node A, decode on node B, KV shipped over EFA | Prediction: 70B with fp8 KV ≈ 160 KB/token, so an 8K prompt ≈ 1.3 GB → ~26 ms on p4d, ~3 ms on p5, vs hundreds of ms to recompute (bf16 KV doubles the transfer). Moving bytes beats recomputing for long prompts; for short ones, fixed transfer overhead can flip it. Find the crossover |
 | N4 | **Replicas on both nodes behind the D2 router**, with cross-node cache-aware routing | Routing to where the prefix already lives vs load balance; the cost of a cross-node cache miss |
