@@ -1,4 +1,4 @@
-# S3 — Step 4: Inference Engine with Static Batching, KV Cache
+# S3 — Inference Engine with Static Batching, KV Cache
 
 Question: Batch size, and the cost of static batching.
 

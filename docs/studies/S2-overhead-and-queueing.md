@@ -1,4 +1,4 @@
-# S2 — Step 3: Inference Engine with API Server Latency
+# S2 — Inference Engine with API Server Latency
 
 Question: Server overhead and queueing.
 

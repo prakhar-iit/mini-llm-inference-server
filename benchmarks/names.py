@@ -1,7 +1,7 @@
-"""The names of the nine steps, used by every chart and report. Code and files keep the short codes: git tags m0 to m6 for the
-engines, S0 to S6 for the study scripts and notes."""
+"""The names of the engines, used by every chart and report. Code and files keep the short codes: git tags m0 to m6 for the
+engines, S0 to S6 for the study scripts and notes. Readers see the names only, never a number."""
 
-# engine code: (step number, full name, short name for chart axes)
+# engine code: (place in the report, also its key in the report's text file; full name, short name for chart axes)
 _STEPS = {
     "m0": (1, "Naive Inference Engine", "Naive"),
     "m1": (2, "Inference Engine with KV Cache", "KV Cache"),
@@ -12,7 +12,7 @@ _STEPS = {
     "m6": (8, "Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache", "Prefix Cache"),
     "m6fi": (9, "Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache, Flash Attention (FlashInfer)", "Flash Attention"),
 }
-NUMBER = {e: s[0] for e, s in _STEPS.items()}
+ORDER = {e: s[0] for e, s in _STEPS.items()}
 ENGINES = {e: s[1] for e, s in _STEPS.items()}
 SHORT = {e: s[2] for e, s in _STEPS.items()}
 COMPARISON = (6, "Comparison: Static Batching vs Continuous Batching", "Static vs Continuous")
@@ -31,5 +31,5 @@ MEANS = {
 
 
 def axis(engine: str) -> str:
-    """Two lines for a chart axis: step number, then what the step adds."""
-    return f"Step {NUMBER[engine]}\n{SHORT[engine]}"
+    """The short name on two lines, for a chart axis."""
+    return SHORT[engine].replace(" ", "\n", 1)

@@ -1,4 +1,4 @@
-# S1 — Step 2: Inference Engine with KV Cache
+# S1 — Inference Engine with KV Cache
 
 Question: Prefill vs decode.
 

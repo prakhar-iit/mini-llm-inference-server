@@ -1,4 +1,4 @@
-# S6 — Step 8: Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache
+# S6 — Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache
 
 Question: Shared prompts: prefix caching on vs off.
 

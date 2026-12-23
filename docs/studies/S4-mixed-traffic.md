@@ -1,4 +1,4 @@
-# S4 — Step 5 and 6: Continuous Batching, and the comparison with Static Batching
+# S4 — Continuous Batching, and the comparison with Static Batching
 
 Question: Mixed traffic: static vs continuous batching.
 

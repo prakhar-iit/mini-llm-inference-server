@@ -1,4 +1,4 @@
-# S5 — Step 7 (part C: step 9): Inference Engine with Continuous Batching, KV Cache, PagedKV Cache
+# S5 — Inference Engine with Continuous Batching, KV Cache, PagedKV Cache (part C: Flash Attention)
 
 Question: Memory pressure: contiguous slots vs a paged pool.
 

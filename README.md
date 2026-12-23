@@ -22,25 +22,25 @@ Full roadmap, in build order: [`docs/distributed_inference_plan.md`](docs/distri
 
 ### Names
 
-Charts, reports and the course describe the engine as nine steps, named in `benchmarks/names.py`. Code and files keep the short
+Charts, reports and the course call each engine by name, from `benchmarks/names.py`. Code and files keep the short
 codes: milestones M0–M6 (git tags `m0`–`m6`) and studies S0–S6.
 
-| Step | Name | Git tag | Study |
-|---|---|---|---|
-| 1 | Naive Inference Engine | `m0` | S0 |
-| 2 | Inference Engine with KV Cache | `m1` | S1 |
-| 3 | Inference Engine with API Server Latency | `m2` | S2 |
-| 4 | Inference Engine with Static Batching, KV Cache | `m3` | S3 |
-| 5 | Inference Engine with Continuous Batching, KV Cache | `m4` | S4 |
-| 6 | Comparison: Static Batching vs Continuous Batching | `m3`, `m4` | S4 |
-| 7 | Inference Engine with Continuous Batching, KV Cache, PagedKV Cache | `m5` | S5 |
-| 8 | Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache | `m6` | S6 |
-| 9 | Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache, Flash Attention (FlashInfer) | `m6` with `--attention-backend flashinfer` | S5 part C |
+| Name | Git tag | Study |
+|---|---|---|
+| Naive Inference Engine | `m0` | S0 |
+| Inference Engine with KV Cache | `m1` | S1 |
+| Inference Engine with API Server Latency | `m2` | S2 |
+| Inference Engine with Static Batching, KV Cache | `m3` | S3 |
+| Inference Engine with Continuous Batching, KV Cache | `m4` | S4 |
+| Comparison: Static Batching vs Continuous Batching | `m3`, `m4` | S4 |
+| Inference Engine with Continuous Batching, KV Cache, PagedKV Cache | `m5` | S5 |
+| Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache | `m6` | S6 |
+| Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache, Flash Attention (FlashInfer) | `m6` with `--attention-backend flashinfer` | S5 part C |
 
-Step 9's kernel is FlashInfer. PyTorch's standard attention can already pick a FlashAttention kernel in steps 1–5, so what is new
-in step 9 is a fast kernel that reads the paged cache in place.
+The Flash Attention engine uses FlashInfer. PyTorch's standard attention can already pick a FlashAttention kernel in the engines
+before PagedKV Cache, so what is new is a fast kernel that reads the paged cache in place.
 
-These nine steps all run on a single node with a single GPU.
+All of these run on a single node with a single GPU.
 
 ## Layout
 

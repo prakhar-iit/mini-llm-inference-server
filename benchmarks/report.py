@@ -1,9 +1,9 @@
 """Two interactive HTML reports from a run's result files: a short one for a demo (--out; its words are under "exec" in the text
 file) and one with every chart and table (--full).
 
-One section per step of names.py, in order, then all steps together. Charts and metric tables are computed here from the
+One section per engine of names.py, in order, then all of them together. Engines go by name: numbering them in the output is an error. Charts and metric tables are computed here from the
 CSVs. The words (questions, what worked, what didn't, findings, learnings) come from a JSON file, because they need someone to read the results: {"title", "headline", "intro",
-"caveat", "next": [...], "step1": {"setup", "questions", "worked", "didnt", "findings", "learnings"}, ...}.
+"caveat", "next": [...], "step1" (names.ORDER; never shown): {"setup", "questions", "worked", "didnt", "findings", "learnings"}, ...}.
 
     python benchmarks/report.py --results results/session_a --tag smoke-Llama-3.2-3B --model Llama-3.2-3B --gpu l4 \
         --text results/session_a/report_text.json --out results/session_a/report.html \
@@ -16,12 +16,13 @@ import argparse
 import csv
 import json
 import math
+import re
 import statistics
 from pathlib import Path
 
 from crosscheck import checks
 from gpu_use import GPUS, SHAPES, Cost, counters, log, phases
-from names import COMPARISON, ENGINES, MEANS, NUMBER, SHORT, axis
+from names import COMPARISON, ENGINES, MEANS, ORDER, SHORT, axis
 
 
 def read(path: Path) -> list[dict]:
@@ -209,7 +210,7 @@ def gpu_charts(study: str, uses: list[dict], logs: list[tuple[str, dict]]) -> li
                   if any((c, ph) in got for c in cases)]
         if series:
             labels = [engine_label(c) if c in ENGINES else c.replace(", ", "\n", 1) for c in cases]
-            views.append(view(name, "step" if study == "M" else "test", labels, series, "% of the GPU's peak",
+            views.append(view(name, "engine" if study == "M" else "test", labels, series, "% of the GPU's peak",
                               colors=[int(s[0].startswith("generating")) for s in series],
                               note=("Generating (decode) only. " if len(series) == 1 and series[0][0].startswith("gen") else "")
                               + "Share of the GPU's top speed, calculated from the saved timings; estimates where requests overlap. "
@@ -225,7 +226,7 @@ def gpu_charts(study: str, uses: list[dict], logs: list[tuple[str, dict]]) -> li
         for key, label, unit in (("busy", "GPU busy", "% of the time"), ("power", "Power", "watts"), ("memory", "Memory", "GB")):
             views.append(view(f"{label} over time{name}", "seconds since the start", g_["seconds"], [(label, g_[key])], unit, "line",
                               note=f"Average {g_['busy_mean']:.0f}% busy and {g_['power_mean']:.0f} W; peak memory {g_['memory_peak']:.1f} GB."))
-    where = "every step" if study == "M" else "this step"
+    where = "every engine" if study == "M" else "this study"
     return [{"title": "How much of the GPU each phase uses", "views": views,
              "caption": f"Share of the GPU's peak compute and memory bandwidth used while reading and generating, for {where}."}] if views else []
 
@@ -249,8 +250,8 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         "metrics": {"head": ["Text length", "Time to first token", "Each later token", "Speed"],
                     "rows": [[f"{n:,} tokens", g(v, " ms"), g(v, " ms"), g(1e3 / v, " tok/s")] for n, v in step0.items()]}}
     out["S1"] = {"charts": [{"title": "The cache keeps every later token cheap", "views": [
-        view("Time per later token (decode)", "text length (tokens)", lens, [("naive (step 1)", [step0[n] for n in lens]), ("KV cache (step 2)", [itl1[n] for n in lens])], "ms"),
-        view("Time to first token (prefill)", "text length (tokens)", lens, [("naive (step 1)", [step0[n] for n in lens]), ("KV cache (step 2)", [ttft1[n] for n in lens])], "ms"),
+        view("Time per later token (decode)", "text length (tokens)", lens, [("naive", [step0[n] for n in lens]), ("KV cache", [itl1[n] for n in lens])], "ms"),
+        view("Time to first token (prefill)", "text length (tokens)", lens, [("naive", [step0[n] for n in lens]), ("KV cache", [ttft1[n] for n in lens])], "ms"),
         view("Compute utilization in prefill", "prompt length (tokens)", [int(r["tokens"]) for r in pre], [("compute used", col(pre, "mfu", 100))], "% of peak")]}],
         "metrics": {"gain": True, "head": ["Text length", "Time to first token (prefill)", "Each later token (decode)", "Decode vs no cache"],
                     "rows": [[f"{n:,} tokens", g(ttft1[n], " ms"), g(itl1[n], " ms"), times(step0[n], itl1[n]) + " faster"] for n in lens]}}
@@ -298,7 +299,7 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     b = [int(r["batch"]) for r in s3]
     out["S3"] = {"charts": [{"title": "Batching multiplies speed while each request barely slows", "views": [
         view("Output throughput", "requests at once", b, [("measured", col(s3, "tok_s")), ("perfect scaling", [s3[0]["tok_s"] * x for x in b])], "tokens/s", "line"),
-        view("Prefill vs decode step", "requests at once", b, [("prefill, whole batch", col(s3, "prefill_ms")), ("one decode step", col(s3, "step_ms"))], "ms", "line"),
+        view("Prefill vs decode", "requests at once", b, [("prefill, whole batch", col(s3, "prefill_ms")), ("decode, one token each", col(s3, "step_ms"))], "ms", "line"),
         view("Cost per request", "requests at once", b, [("prefill per prompt", [r["prefill_ms"] / r["batch"] for r in s3]), ("decode per token", [r["step_ms"] / r["batch"] for r in s3])], "ms", "line", log=True)]}],
         "metrics": {"gain": True, "head": ["Requests at once", "Prefill, whole batch", "Time per token", "Output throughput", "Gain"],
                     "rows": [[x, g(r["prefill_ms"], " ms"), g(r["step_ms"], " ms"), g(r["tok_s"], " tok/s"), times(r["tok_s"], s3[0]["tok_s"])] for x, r in zip(b, s3)]
@@ -354,13 +355,13 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     ker += [r for r in read(fa) if r["backend"] == "flash_attn"] if fa.exists() else []
     # Runs before engine_check.py measured both layouts on the newest engine, prefix cache on (words["checks"] says so).
     real_m4 = mem[0]["mode"] == "contiguous"
-    layouts = ["Reserved (step 5)", "Paged (step 7)"] if real_m4 else ["Reserved (imitates step 5)", "Paged (step 8 code)"]
+    layouts = ["Reserved (Continuous Batching)", "Paged (PagedKV Cache)"] if real_m4 else ["Reserved (imitated)", "Paged (Prefix Cache code)"]
     shapes = list(dict.fromkeys((int(r["batch"]), int(r["context"])) for r in ker))
-    nice = {"contiguous": "reserved slots\n(not paged)", "torch_ref": "our simple kernel\n(steps 7 and 8)", "flashinfer": "FlashInfer\n(step 9)", "flash_attn": "flash-attn\n(tested, not used)"}
+    nice = {"contiguous": "reserved slots\n(not paged)", "torch_ref": "our simple kernel\n(PagedKV, Prefix Cache)", "flashinfer": "FlashInfer\n(Flash Attention)", "flash_attn": "flash-attn\n(tested, not used)"}
     kv = {(r["backend"], int(r["batch"]), int(r["context"])): r["step_ms"] for r in ker}
     pool = [f"{r['fraction'] * 100:.3g}%" for r in pr]
     kernel_views = [view(f"{x} request{'s' if x > 1 else ''}, {c:,} tokens each", "attention kernel", [n for k, n in nice.items() if (k, x, c) in kv],
-                         [("decode step", [kv[k, x, c] for k in nice if (k, x, c) in kv])], "ms") for x, c in shapes]
+                         [("time per token", [kv[k, x, c] for k in nice if (k, x, c) in kv])], "ms") for x, c in shapes]
     out["S5"] = {"charts": [
         {"title": "Same KV memory: reserved vs paged", "views": [
             view("Output throughput", "memory layout", layouts, [("output throughput", col(mem, "output_tok_s"))], "tokens/s"),
@@ -414,7 +415,7 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
 
     lad = read(f("ladder"))
     names = [engine_label(r['engine']) for r in lad]
-    hero = {"caption": CAPTIONS["M"][0], "title": f"What the GPU did: {words.get('ladder_requests', 100)} requests through every step", "views": [
+    hero = {"caption": CAPTIONS["M"][0], "title": f"What the GPU did: {words.get('ladder_requests', 100)} requests through every engine", "views": [
         view("Output throughput", "engine", names, [("output throughput", col(lad, "tok_s"))], "tokens/s"),
         view("Total prefill time", "engine", names, [("reading prompts (prefill)", col(lad, "prefill_s"))], "s"),
         view("Total decode time", "engine", names, [("generating (decode)", col(lad, "decode_s"))], "s", colors=[1]),
@@ -438,9 +439,9 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         view("Time to first token (TTFT)", "engine", names, [("average time to first token (TTFT)", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
         view("Time per output token (TPOT)", "engine", names, [("average time per token (TPOT)", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")],
         "caption": f"The user's view: one value per request, for the same run as the figure before. Real prompts, {ladder_text} "
-                   "The naive engine rereads all of it for every token, so compare its TPOT with step 1's own charts at that length, not at 512 or 2,048. " + ("" if mine else "Averages only: this run did not save each request's own timings, so the spread is unknown.")}
-    gains = {"gain": True, "head": ["Step", "Adds", "Output throughput", "Average TTFT", "Average TPOT", "Throughput vs previous", "Throughput vs naive"],
-             "rows": [[n.split("\n")[0], n.split("\n")[1], g(r["tok_s"], " tok/s"), g(r["ttft_mean_ms"] / 1e3, " s"), g(r["tpot_mean_ms"], " ms"),
+                   "The naive engine rereads all of it for every token, so compare its TPOT with its own charts at that length, not at 512 or 2,048. " + ("" if mine else "Averages only: this run did not save each request's own timings, so the spread is unknown.")}
+    gains = {"gain": True, "head": ["Engine", "Output throughput", "Average TTFT", "Average TPOT", "Throughput vs previous", "Throughput vs naive"],
+             "rows": [[n.replace("\n", " "), g(r["tok_s"], " tok/s"), g(r["ttft_mean_ms"] / 1e3, " s"), g(r["tpot_mean_ms"], " ms"),
                        f"{r['tok_s'] / lad[i - 1]['tok_s']:.2f}×" if i else "–", f"{r['tok_s'] / lad[0]['tok_s']:.1f}×"]
                       for i, (n, r) in enumerate(zip(names, lad))]}
     uses = phases(res, tag, Cost(model, gpu))
@@ -458,20 +459,19 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
             chart["caption"] = caption
         out[k]["charts"] += gpu_charts(k, uses, logs[k])
     studies = make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, f("ladder", "_memory"))
-    where = {"S0": "1", "S1": "2", "S2": "3", "S3": "4", "S4": "6", "S5": "7", "S6": "8", "M0–M6": "All steps"}
+    where = {"S0": SHORT["m0"], "S1": SHORT["m1"], "S2": SHORT["m2"], "S3": SHORT["m3"], "S4": COMPARISON[2], "S5": SHORT["m5"], "S6": SHORT["m6"], "M0–M6": "All engines"}
     ran = [[where[r["study"]], SHORT[r["expected"]], f"tag {r['ran']}, commit {r['commit']}", "yes"] for r in read(f("engines"))] if f("engines").exists() else words["checks"]["ran"]
     cross = checks(res, tag)
-    agree = {"engines": {"head": ["Step", "Engine it should measure", "Code it ran", "Same?"], "rows": ran},
+    agree = {"engines": {"head": ["Study", "Engine it should measure", "Code it ran", "Same?"], "rows": ran},
              "cross": {"head": ["Number measured twice", "First test", "Second test", "Difference", "Within 5%?"],
                        "rows": [[r["check"], f"{r['first']}: {g(r['first_value'], ' ' + r['unit'])}", f"{r['second']}: {g(r['second_value'], ' ' + r['unit'])}",
                                  f"{r['gap']:+.1%}", "yes" if r["agree"] == "yes" else "NO"] for r in sorted(cross, key=lambda r: r["agree"] == "yes")]},
              "summary": f"{sum(r['agree'] == 'yes' for r in cross)} of {len(cross)} pairs agree. For restarted requests, the first number must not be below the second.",
              "known": words["checks"]["known"]}
     guide = {"metrics": {"head": ["Metric", "What it tells you", "How it is calculated", "Better"], "rows": METRICS},
-             "engines": {"head": ["Step", "Name", "What it adds to the one before", "Code"], "rows": sorted(
-                 [[str(NUMBER[k]), ENGINES[k], v, f"tag {k[:2]}"] for k, v in MEANS.items()] + [[str(COMPARISON[0]), COMPARISON[1], "Nothing new: steps 4 and 5 on the same mixed traffic.", "tags m3, m4"]])},
+             "engines": {"head": ["Name", "What it adds to the one before", "Code"], "rows": [[ENGINES[k], v, f"tag {k[:2]}"] for k, v in MEANS.items()]},
              "test": words["test"], "example": words["example"]}
-    hero_memory = memory_chart(f("ladder", "_memory"), "engine", engine_label, {"prefill": "prefill", "decode": "decode"}, "The same 100 requests on every step, over the whole run.")
+    hero_memory = memory_chart(f("ladder", "_memory"), "engine", engine_label, {"prefill": "prefill", "decode": "decode"}, "The same 100 requests on every engine, over the whole run.")
     return {"heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
 
 
@@ -485,9 +485,16 @@ def change(now, before, higher_is_better) -> str:
     return size if higher_is_better is None else f"{size}, {'better' if (r > 1) == higher_is_better else 'worse'}"
 
 
+FAR = "The story so far"
+
+
+def slug(name: str) -> str:
+    return name.lower().replace(" ", "-")
+
+
 def make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, memory_path) -> list[dict]:
-    """The nine sections. An engine's section opens with the same 100 requests on it and on the step before, then the engines so
-    far; the rest is that step's own study."""
+    """The sections. An engine's section opens with the same 100 requests on it and on the engine before, then the engines so
+    far; the rest is that engine's own study."""
     gpu_ = {(r["case"], r["phase"], k): r[k] for r in uses if r["study"] == "M" for k in ("compute", "bandwidth") if r[k] is not None}
     row = {r["engine"]: r for r in lad}
     order = list(row)
@@ -514,7 +521,7 @@ def make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, memory_path) -> 
                 continue
             show = lambda v: "not measured" if v is None else g(v, unit)  # noqa: E731
             rows.append([name, *([show(old)] if before else []), show(now), *([change(now, old, better)] if before else [])])
-        heads = [f"Step {NUMBER[x]}: {SHORT[x]}" for x in ([before] if before else []) + [e]]
+        heads = [SHORT[x] for x in ([before] if before else []) + [e]]
         return {"gain": bool(before), "head": ["Metric", *heads, *(["Change"] if before else [])], "rows": rows}
 
     def so_far(e) -> dict:
@@ -533,10 +540,10 @@ def make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, memory_path) -> 
             known = [x for _, xs in series for x in xs if x]
             if known:
                 log = unit == "s" and far(known)
-                views.append(view(label, "step", names, series, unit, colors=colors, log=log,
+                views.append(view(label, "engine", names, series, unit, colors=colors, log=log,
                                   note=("Log scale: each gridline is 10 times the one below. " if log else "") + ("A missing bar was not measured. " if any(x is None for _, xs in series for x in xs) else "")))
-        return {"title": f"The story so far: steps 1 to {NUMBER[e]}", "views": views,
-                "caption": "The same 100 requests, all sent at once, on every engine up to this step. TTFT and TPOT are averages over the requests; prefill and decode are totals for the whole run."}
+        return {"title": FAR, "views": views,
+                "caption": "The same 100 requests, all sent at once, on every engine up to this one. TTFT and TPOT are averages over the requests; prefill and decode are totals for the whole run."}
 
     kernels = next(ch for ch in out["S5"]["charts"] if ch["title"] == "One decode step by attention kernel")
     out["S5"]["charts"].remove(kernels)
@@ -559,21 +566,20 @@ def make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, memory_path) -> 
     study = {"m0": out["S0"], "m1": out["S1"], "m2": out["S2"], "m3": out["S3"], "m5": out["S5"], "m6": out["S6"], **own}
     steps = []
     for i, e in enumerate(order):
-        n, s = NUMBER[e], study[e]
-        steps.append({"id": f"step{n}", "nav": f"{n}. {SHORT[e]}", "title": f"{n}. {ENGINES[e]}", **words[f"step{n}"], "against": against(e, order[i - 1] if i else None),
+        n, s = ORDER[e], study[e]
+        steps.append({"n": n, "id": slug(SHORT[e]), "nav": SHORT[e], "title": ENGINES[e], **words[f"step{n}"], "against": against(e, order[i - 1] if i else None),
                       **s, "charts": ([so_far(e)] if i else []) + s["charts"]})
     n, title, short = COMPARISON
-    steps.append({"id": f"step{n}", "nav": f"{n}. {short}", "title": f"{n}. {title}", **words[f"step{n}"], "against": None, **out["S4"]})
-    return sorted(steps, key=lambda s: int(s["id"][4:]))
+    steps.append({"n": n, "id": slug(short), "nav": short, "title": title, **words[f"step{n}"], "against": None, **out["S4"]})
+    return sorted(steps, key=lambda s: s["n"])
 
 
-FAR = "The story so far: steps 1 to {n}"
-EXEC_CHARTS = {  # step: [(chart title, views to keep)], one insight each in the text file's "exec"
+EXEC_CHARTS = {  # names.ORDER: [(chart title, views to keep)], one insight each in the text file's "exec"
     1: [("Without a cache, every token costs a full read of the text", ["Time per token"])],
     2: [("The cache keeps every later token cheap", ["Time per later token (decode)", "Time to first token (prefill)"]),
         ("How much of the GPU each phase uses", ["Compute utilization (MFU)", "Memory bandwidth utilization (MBU)"])],
     3: [("Load adds waiting, not GPU time", ["Queue, prefill, decode", "Time to first token (TTFT)"])],
-    4: [("Batching multiplies speed while each request barely slows", ["Output throughput", "Prefill vs decode step"])],
+    4: [("Batching multiplies speed while each request barely slows", ["Output throughput", "Prefill vs decode"])],
     5: [(FAR, ["Output throughput", "TTFT", "TPOT", "Prefill and decode time"])],
     6: [("Same 200 requests: static vs continuous batching", ["Where time goes", "Time to first token (p99)", "Inter-token latency (p99)"])],
     7: [(FAR, ["Requests at once", "Output throughput", "TPOT"])],
@@ -583,13 +589,13 @@ EXEC_CHARTS = {  # step: [(chart title, views to keep)], one insight each in the
 
 
 def executive(full: dict, words: dict, lad: list[dict]) -> dict:
-    """The demo version: per step one line, three numbers, the charts that carry the finding, one takeaway."""
+    """The demo version: per engine one line, three numbers, the charts that carry the finding, one takeaway."""
     text = words["exec"]
-    row = {NUMBER[r["engine"]]: r for r in lad}
+    row = {ORDER[r["engine"]]: r for r in lad}
     order = sorted(row)
 
     def pick(step, n, title, labels, insight) -> dict:
-        chart = next(c for c in step["charts"] if c["title"] == title.format(n=n))
+        chart = next(c for c in step["charts"] if c["title"] == title)
         views = [dict(v, note="") for want in labels for v in chart["views"] if v["label"] == want]
         assert len(views) == len(labels), (n, title, labels)
         return {"title": insight["says"], "caption": insight["shows"], "views": views}
@@ -605,7 +611,7 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
 
     steps = []
     for s in full["studies"]:
-        n = int(s["id"][4:])
+        n = s["n"]
         t = text["steps"][str(n)]
         steps.append({"id": s["id"], "nav": s["nav"], "title": s["title"], "what": t["what"], "takeaway": t["takeaway"], "kpis": t.get("kpis") or numbers(n),
                       "charts": [pick(s, n, title, labels, i) for (title, labels), i in zip(EXEC_CHARTS[n], t["insights"], strict=True)]})
@@ -630,6 +636,9 @@ def main() -> None:
     page = Path(__file__).with_name("report_template.html").read_text()
     for out, content in ((args.out, executive(full, words, read(args.results / f"ladder_{args.tag}.csv"))), (args.full, full)):
         if out:
+            numbered = re.findall(r"[^\"]*\b[Ss]teps? \d[^\"]*|[^\"]*\bnine steps[^\"]*", json.dumps(content, ensure_ascii=False), re.I)
+            if numbered:
+                raise SystemExit("Call engines by name, not by step number:\n  " + "\n  ".join(numbered))
             data = json.dumps(content, ensure_ascii=False).replace("</", "<\\/")
             out.write_text(page.replace("__TITLE__", words["title"]).replace("__DATA__", data))
             print(f"wrote {out} ({out.stat().st_size // 1024} KB)")

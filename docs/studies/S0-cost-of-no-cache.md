@@ -1,4 +1,4 @@
-# S0 — Step 1: Naive Inference Engine
+# S0 — Naive Inference Engine
 
 Question: Cost of no cache.
 
