@@ -7,6 +7,7 @@
 #   MODEL=meta-llama/Llama-3.2-3B bash ...          # another model (default: the 8B), with its own logs and markers
 #
 #   FRESH=1 bash ...                              # measure again: old results move to results/old-<time>; setup is kept
+#   S3_RESULTS=s3://<bucket>/<run name> bash ...  # upload results/ there after every step, and as results.tar.gz at the end
 #
 # A failed step is recorded and the run continues. A rerun skips the steps that passed.
 # Logs: results/smoke_a/<model>/<step>.log. Summary: summary.txt next to them.
@@ -32,6 +33,12 @@ if [[ -n "${FRESH:-}" && -z "${DRY_RUN:-}" ]]; then
 fi
 mkdir -p "$OUT"
 
+upload() {  # copy results/ to S3; on failure the files are still on the disk and the run goes on
+  [[ -n "${S3_READY:-}" ]] || return 0
+  timeout 5m aws s3 sync results/ "$S3_RESULTS/results/" --exclude 'old-*' --only-show-errors \
+    || { echo "WARNING: upload to S3 failed; the results are still on this disk" | tee -a "$OUT/summary.txt"; return 1; }
+}
+
 step() {  # step <name> <timeout> <command string>
   local name=$1 limit=$2 cmd=$3 t0=$SECONDS rc
   if [[ -n "${DRY_RUN:-}" ]]; then printf '%-16s %-5s %s\n' "$name" "$limit" "$cmd"; return 0; fi
@@ -55,6 +62,7 @@ step() {  # step <name> <timeout> <command string>
     echo "FAIL $name rc=$rc $((SECONDS - t0))s (124 = timeout)" | tee -a "$OUT/summary.txt"
     tail -n 15 "$OUT/$name.log"
   fi
+  upload
   return $rc
 }
 
@@ -62,6 +70,12 @@ finish() {
   [[ -n "${DRY_RUN:-}" ]] && return
   echo "run finished $(date -u +%FT%TZ)" | tee -a "$OUT/summary.txt"
   touch "$OUT/finished"
+  if [[ -n "${S3_READY:-}" ]]; then  # one file as well, so one link is enough to download the run
+    # tar returns 1 when a log grows while it reads it: harmless
+    upload && { tar czf /tmp/results.tar.gz --exclude='results/old-*' results; [[ $? -le 1 ]]; } \
+      && timeout 10m aws s3 cp /tmp/results.tar.gz "$S3_RESULTS/results.tar.gz" --only-show-errors \
+      && echo "UPLOADED $S3_RESULTS/results.tar.gz" || echo "UPLOAD FAILED: the results are only on this disk"
+  fi
   if [[ -z "${KEEP_UP:-}" ]]; then
     sudo shutdown -c 2>/dev/null; sudo shutdown -h +15 "session A finished"
     echo "Instance stops in 15 minutes (cancel: sudo shutdown -c)."
@@ -71,6 +85,14 @@ trap finish EXIT
 if [[ -z "${DRY_RUN:-}" ]]; then
   rm -f "$OUT/finished"
   echo "run started $(date -u +%FT%TZ) $(git rev-parse --short HEAD)" >>"$OUT/summary.txt"
+  if [[ -n "${S3_RESULTS:-}" ]]; then  # find out now, not after hours, that the upload can't work
+    S3_RESULTS=${S3_RESULTS%/}
+    if [[ -n "${FRESH:-}" && -n "$(aws s3 ls "$S3_RESULTS/" 2>/dev/null)" ]]; then
+      echo "$S3_RESULTS already holds a run: pick a new name"; exit 1
+    fi
+    echo "started $(date -u +%FT%TZ)" | aws s3 cp - "$S3_RESULTS/started.txt" || { echo "Can't write to $S3_RESULTS"; exit 1; }
+    S3_READY=1
+  fi
 fi
 
 # with_server <port> <server env> <server flags> <client command> <study> <engine tag> <run tag>: check the engine's version, start a server, wait for it, run, stop it.
