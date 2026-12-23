@@ -11,7 +11,11 @@ answers the other question: on ONE workload, how much does each milestone add ov
 - m6fi is m6 with the FlashInfer kernel.
 
     python benchmarks/ladder.py --model-dir models/Llama-3.1-8B --tag 8b
-Writes results/ladder_<tag>.csv, .png and _workload.json.
+Writes results/ladder_<tag>.csv, .png and _workload.json, plus _requests.csv (every request), _steps.csv (every engine step:
+time, tokens, KV, peak memory) and _memory.csv (peaks by phase).
+
+--prompt-len N gives every request a random prompt of exactly N tokens, half of it shared: one run per length shows how
+each engine's phases and memory change with text length.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from pathlib import Path
 import engine_check
 import memory
 import per_request
+from memory import kv_bytes_per_token
 
 REPO = Path(__file__).resolve().parent.parent
 RESULTS = REPO / "results"
@@ -53,15 +58,10 @@ class Timed:
         self.calls.append(time.monotonic_ns())
         out = self.model(*a, **kw)
         first = len(self.calls) == 1
-        self.held = a[0].shape[1] if first else self.held + 1  # tokens in the KV cache, when there is one
-        self.mem.stop("prefill" if first else "decode", self.held * self.kv_per_token)
+        self.held = a[0].shape[1] if first else self.held + 1  # tokens of text so far; also in the KV cache, when there is one
+        self.mem.stop("prefill" if first else "decode", self.held * self.kv_per_token, step=len(self.mem.steps), ms=None, requests=1,
+                      prefill_tokens=self.held if first else 0, decode_tokens=int(not first), text_tokens=self.held)
         return out
-
-
-def kv_bytes_per_token(model) -> int:
-    cfg = model.config
-    head = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
-    return 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * head * next(model.parameters()).element_size()
 
 
 def run_loop(model, reqs, generate, device, cached: bool) -> dict:
@@ -74,15 +74,18 @@ def run_loop(model, reqs, generate, device, cached: bool) -> dict:
     t0 = time.monotonic_ns()
     for r in reqs:
         timed.calls.clear()
+        before = len(mem.steps)
         out = generate(timed, torch.tensor([r["prompt"]], device=device), r["output"])
         end = time.monotonic_ns()
         assert len(out) == r["output"]
         start, first = timed.calls[0], timed.calls[1]
         prefill, decode = prefill + first - start, decode + end - first
         rows.append((start - t0, first - t0, end - t0, r["output"]))
+        for s, a, b in zip(mem.steps[before:], timed.calls, [*timed.calls[1:], end]):
+            s["ms"] = (b - a) / 1e6  # until the next call, so reading the token back is included
     return {"wall_s": rows[-1][2] / 1e9, "prefill_s": prefill / 1e9, "decode_s": decode / 1e9, "running": 1.0,
             "rows": rows, "preemptions": 0, "decode_steps": sum(r["output"] - 1 for r in reqs), "prefill_steps": len(reqs), "cached_tokens": 0,
-            "memory": mem.rows("")}
+            "ids": [(i, len(r["prompt"]), 0) for i, r in enumerate(reqs)], "memory": mem.rows(""), "steps": mem.steps}
 
 
 def run_core(model, reqs, tag: str, args) -> dict:
@@ -108,17 +111,16 @@ def run_core(model, reqs, tag: str, args) -> dict:
     t0 = time.monotonic_ns()
     for i, r in enumerate(reqs):
         core.add_request(AddRequest(str(i), r["prompt"], r["output"], ignore_eos=True))
-    rows = []
+    rows, ids = [], []
     while core.has_work():
         out = core.step()
-        last = core.step_log[-1]
-        blocks = getattr(last, "kv_blocks_used", 0)  # M5 and later hold whole blocks, shared ones once
-        mem.stop("prefill" if last.prefill_tokens else "decode", (blocks * 16 or last.kv_tokens_used) * per_token)
+        mem.core_step(core, per_token)
         for o in out.outputs:
             if o.finished:
                 t = o.timeline
                 assert o.num_output_tokens == reqs[int(o.req_id)]["output"], o
                 rows.append((t["scheduled"] - t0, t["first_token"] - t0, t["finished"] - t0, o.num_output_tokens))
+                ids.append((int(o.req_id), len(reqs[int(o.req_id)]["prompt"]), getattr(o, "num_cached_tokens", 0)))
     wall = (time.monotonic_ns() - t0) / 1e9
     assert len(rows) == len(reqs)
     log = core.step_log
@@ -127,7 +129,7 @@ def run_core(model, reqs, tag: str, args) -> dict:
             "decode_s": sum(r.duration_ns for r in dec) / 1e9, "running": statistics.fmean(r.num_seqs for r in dec),
             "rows": rows, "preemptions": sum(getattr(r, "num_preempted", 0) for r in log), "decode_steps": len(dec),
             "prefill_steps": len(log) - len(dec), "cached_tokens": max(0, sum(len(r["prompt"]) for r in reqs) - sum(r.prefill_tokens for r in log)),
-            "memory": mem.rows("")}
+            "ids": ids, "memory": mem.rows(""), "steps": mem.steps}
 
 
 def child(args) -> None:
@@ -158,7 +160,14 @@ def child(args) -> None:
 
 def make_workload(args) -> list[dict]:
     rng = random.Random(args.seed)
-    if args.vocab_size:
+    if args.prompt_len:
+        from transformers import AutoConfig
+
+        vocab = args.vocab_size or AutoConfig.from_pretrained(args.model_dir).vocab_size
+        half = args.prompt_len // 2
+        shared = [rng.randrange(3, vocab) for _ in range(half)]
+        users = [[rng.randrange(3, vocab) for _ in range(args.prompt_len - half)] for _ in range(args.requests)]
+    elif args.vocab_size:
         shared = [rng.randrange(3, args.vocab_size) for _ in range(args.shared)]
         users = [[rng.randrange(3, args.vocab_size) for _ in range(rng.randint(40, 250))] for _ in range(args.requests)]
     else:
@@ -222,6 +231,7 @@ def main() -> None:
     p.add_argument("--engines", default=",".join(ADDS))
     p.add_argument("--requests", type=int, default=100)
     p.add_argument("--shared", type=int, default=512, help="tokens every prompt starts with")
+    p.add_argument("--prompt-len", type=int, help="every prompt random and exactly this long, half of it shared")
     p.add_argument("--out-min", type=int, default=16)
     p.add_argument("--out-max", type=int, default=96)
     p.add_argument("--kv-gb", type=float, default=2.0, help="KV memory for m3 and later")
@@ -240,9 +250,9 @@ def main() -> None:
     reqs = make_workload(args)
     workload = RESULTS / f"ladder_{args.tag}_workload.json"
     workload.write_text(json.dumps(reqs))
-    print(f"ladder: {len(reqs)} requests, {sum(len(r['prompt']) for r in reqs)} prompt tokens ({args.shared} shared by "
+    print(f"ladder: {len(reqs)} requests, {sum(len(r['prompt']) for r in reqs)} prompt tokens ({len(os.path.commonprefix([r['prompt'] for r in reqs]))} shared by "
           f"all), {sum(r['output'] for r in reqs)} output tokens, {args.kv_gb} GiB of KV", flush=True)
-    rows, requests, mem, device = [], [], [], ""
+    rows, requests, mem, steps, device = [], [], [], [], ""
     for engine in args.engines.split(","):
         tree = REPO.parent / f"minillm-{engine[:2]}"
         if not tree.exists():
@@ -258,10 +268,13 @@ def main() -> None:
         engine_check.record("M0–M6", res["engine_check"], args.tag)
         r = summarize(engine, res)
         rows.append(r)
-        requests += [per_request.row(engine, 0, *x) for x in res["rows"]]  # every request is queued at t=0
+        requests += [per_request.row(engine, 0, *x, request=i, prompt_tokens=n, cached_tokens=c)  # every request is queued at t=0
+                     for x, (i, n, c) in zip(res["rows"], res["ids"], strict=True)]
         per_request.write(RESULTS / f"ladder_{args.tag}_requests.csv", requests)
         mem += [{**x, "group": engine} for x in res["memory"]]
         memory.write(RESULTS / f"ladder_{args.tag}_memory.csv", mem)
+        steps += [{"group": engine, **x} for x in res["steps"]]
+        memory.write(RESULTS / f"ladder_{args.tag}_steps.csv", steps, memory.STEP_FIELDS)
         prev = f"  {r['tok_s'] / rows[-2]['tok_s']:5.2f}× {rows[-2]['engine']}" if len(rows) > 1 else ""
         print(f"  {engine:<5}{ADDS[engine]:<22}{r['tok_s']:8.1f} tok/s  {r['wall_s']:7.1f} s (prefill {r['prefill_s']:6.1f}, "
               f"decode {r['decode_s']:6.1f})  TTFT mean {r['ttft_mean_ms'] / 1e3:6.1f} s  TPOT {r['tpot_mean_ms']:6.1f} ms  "

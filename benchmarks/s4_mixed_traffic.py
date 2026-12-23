@@ -94,11 +94,12 @@ def measure(args) -> None:
         recs = asyncio.run(run_requests(args.base_url, [s for _, s in labelled], rate, args.cv, args.seed + k))
         row = {"rate": rate, **stats(recs, classes, args.warmup)}
         rows.append(row)
-        for c, r in zip(classes, recs):
+        for i, (c, r) in enumerate(zip(classes, recs)):
             t = r.timeline or {}
             if r.scheduled_s >= args.warmup and r.error is None and {"first_token", "finished"} <= t.keys():
                 requests.append(per_request.row(c, t["queued"], t["scheduled"], t["first_token"], t["finished"],
-                                                r.output_tokens, rate=rate, client_ttft_s=r.ttft_s,
+                                                r.output_tokens, rate=rate, client_ttft_s=r.ttft_s, request=i,
+                                                prompt_tokens=len(labelled[i][1].prompt_token_ids), cached_tokens=0,
                                                 client_tpot_ms=None if r.tpot_s is None else r.tpot_s * 1e3))
         f = lambda key: "    -" if row.get(key) is None else f"{row[key]:7.0f}"  # noqa: E731
         print(f"  rate {rate:5.2f}/s  goodput {row.get('goodput_req_s', 0):5.2f}/s  "

@@ -21,7 +21,7 @@ import statistics
 from pathlib import Path
 
 from crosscheck import checks
-from gpu_use import GPUS, SHAPES, Cost, counters, log, phases
+from gpu_use import GPUS, SHAPES, Cost, counters, log, phases, request_use, step_use
 from names import COMPARISON, ENGINES, MEANS, ORDER, SHORT, axis
 
 
@@ -125,6 +125,35 @@ def memory_chart(path: Path, x: str, label, phases: dict, caption: str) -> list[
         views.append(view(f"KV cache in {name}", x, [label(r["group"]) for r in mine], [("KV cache holding text", [r["kv_gb"] * 1e3 for r in mine])], "MB", colors=[1]))
     return [{"title": "GPU memory by phase", "views": [v for v in views if any(any(s["values"]) for s in v["series"])],
              "caption": caption + " Largest amount at any moment of the phase, as counted by PyTorch. Unused KV is memory an engine reserved but has not filled."}]
+
+
+def engine_by_length(res: Path, tag: str, c: Cost, engine: str) -> list[dict]:
+    """One engine at each text length (`ladder.py --prompt-len`): every request's times, every step's GPU use, memory by phase."""
+    runs = {}
+    for path in res.glob(f"ladder_{tag}-len*_steps.csv"):
+        stem = path.name.removesuffix("_steps.csv")
+        pick = lambda kind: [r for r in read(res / f"{stem}_{kind}.csv") if r["group"] == engine]  # noqa: B023,E731
+        runs[int(stem.rsplit("-len", 1)[1])] = {k: pick(k) for k in ("steps", "requests", "memory")}
+    runs = {f"{n:,}": runs[n] for n in sorted(runs) if runs[n]["steps"]}
+    if not runs:
+        return []
+    x = "prompt length (tokens)"
+    each = {n: r["requests"] for n, r in runs.items()}
+    use = {n: step_use(c, r["steps"], cached=engine != "m0") for n, r in runs.items()}
+    phase = lambda ph: {n: [s for s in rows if s["phase"] == ph] for n, rows in use.items()}  # noqa: E731
+    both = (("prefill", 0), ("decode", 1))
+    views = [boxes(f"{ph.capitalize()} per request", x, each, f"{ph}_s", "s", color=i, note=(P1, D1)[i]) for ph, i in both]
+    views += [boxes("TTFT", x, each, "ttft_s", "s"), boxes("TPOT", x, each, "tpot_ms", "ms", color=1)]
+    for key, name in (("compute", "MFU"), ("bandwidth", "MBU")):
+        views += [boxes(f"{name}, {ph}", x, phase(ph), key, "% of the GPU's peak", color=i, note="Calculated for every engine step. ",
+                        unit_of="steps") for ph, i in both]
+    for key, name in (("kv_gb", "KV cache holding text"), ("peak_gb", "Peak GPU memory")):
+        held = {(n, m["phase"]): m[key] for n, r in runs.items() for m in r["memory"]}
+        if any(held.values()):
+            views.append(view(name, x, list(runs), [(ph, [held.get((n, ph)) for n in runs]) for ph, _ in both], "GB", colors=[0, 1]))
+    count = len(next(iter(each.values())))
+    return [{"title": "Time, compute and memory at each text length", "views": views,
+             "caption": f"{count} requests sent at once at each length; half of every prompt is shared text."}]
 
 
 def by_group(path: Path, names: dict) -> dict:
@@ -426,6 +455,14 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     prompt = statistics.fmean(len(r["prompt"]) for r in sent)
     ladder_text = f"{prompt:.0f} tokens on average, or about {prompt + statistics.fmean(r['output'] for r in sent) / 2:.0f} counting the answer so far. "
     mine = by_group(f("ladder", "_requests"), {r["engine"]: n for r, n in zip(lad, names)})
+    for name, e in zip(names, (r["engine"] for r in lad)):
+        for r in mine.get(name, []):
+            if r.get("prompt_tokens") is not None:
+                r.update(request_use(Cost(model, gpu), r, cached=e != "m0"))
+    cost_views = [] if not mine or "kv_mb" not in next(iter(mine.values()))[0] else [
+        boxes("KV cache per request", "engine", mine, "kv_mb", "MB", color=2, note="All of the request's own tokens when it finished; the Prefix Cache engine stores shared text only once. "),
+        boxes("Prefill compute per request", "engine", mine, "prefill_tflop", "trillion operations", note="Calculated from the request's own length, without tokens served from the prefix cache. ", log=True),
+        boxes("Decode compute per request", "engine", mine, "decode_tflop", "trillion operations", color=1, note="Calculated from the request's own length. ", log=True)]
     user = {"title": "What one request experienced", "views": [
         boxes("Prefill per request", "engine", mine, "prefill_s", "s", note=P1, log=True),
         boxes("Decode per request", "engine", mine, "decode_s", "s", color=1, note=D1, log=True),
@@ -435,6 +472,7 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         boxes("Total time per request", "engine", mine, "total_s", "s", color=2, note="Total = last token − request sent. ", log=True),
         pcts("TTFT percentiles", "engine", mine, "ttft_s", "s", log=True),
         pcts("TPOT percentiles", "engine", mine, "tpot_ms", "ms"),
+        *cost_views,
     ] if mine else [
         view("Time to first token (TTFT)", "engine", names, [("average time to first token (TTFT)", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
         view("Time per output token (TPOT)", "engine", names, [("average time per token (TPOT)", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")],
@@ -458,7 +496,12 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         for chart, caption in zip([c for c in out[k]["charts"] if "caption" not in c], CAPTIONS[k], strict=True):
             chart["caption"] = caption
         out[k]["charts"] += gpu_charts(k, uses, logs[k])
-    studies = make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, f("ladder", "_memory"))
+    both = {"prefill": "prefill", "decode": "decode"}
+    out["S3"]["charts"] += memory_chart(f("s3", "_memory"), "requests at once", lambda k: f"{k:.0f}", both, "Requests with equal prompts of 100 tokens.")
+    out["S5"]["charts"] += memory_chart(f("s5", "_gpu_memory"), "KV memory layout and size", lambda k: {"contiguous": "Reserved", "paged": "Paged"}.get(k) or f"Paged\n{float(k) * 100:.3g}%", both, "200 requests sent at once.")
+    out["S6"]["charts"] += memory_chart(f("s6", "_memory"), "test", lambda k: "{}\ncache {}".format(*(lambda a, b: ("agents" if a == "agent" else f"{float(a):.0%} shared", b))(*k.split(":"))), both, "One request at a time.")
+    lengths = {r["engine"]: engine_by_length(res, tag, Cost(model, gpu), r["engine"]) for r in lad}
+    studies = make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, f("ladder", "_memory"), lengths)
     where = {"S0": SHORT["m0"], "S1": SHORT["m1"], "S2": SHORT["m2"], "S3": SHORT["m3"], "S4": COMPARISON[2], "S5": SHORT["m5"], "S6": SHORT["m6"], "M0–M6": "All engines"}
     ran = [[where[r["study"]], SHORT[r["expected"]], f"tag {r['ran']}, commit {r['commit']}", "yes"] for r in read(f("engines"))] if f("engines").exists() else words["checks"]["ran"]
     cross = checks(res, tag)
@@ -492,7 +535,7 @@ def slug(name: str) -> str:
     return name.lower().replace(" ", "-")
 
 
-def make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, memory_path) -> list[dict]:
+def make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, memory_path, lengths) -> list[dict]:
     """The sections. An engine's section opens with the same 100 requests on it and on the engine before, then the engines so
     far; the rest is that engine's own study."""
     gpu_ = {(r["case"], r["phase"], k): r[k] for r in uses if r["study"] == "M" for k in ("compute", "bandwidth") if r[k] is not None}
@@ -568,7 +611,7 @@ def make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, memory_path) -> 
     for i, e in enumerate(order):
         n, s = ORDER[e], study[e]
         steps.append({"n": n, "id": slug(SHORT[e]), "nav": SHORT[e], "title": ENGINES[e], **words[f"step{n}"], "against": against(e, order[i - 1] if i else None),
-                      **s, "charts": ([so_far(e)] if i else []) + s["charts"]})
+                      **s, "charts": ([so_far(e)] if i else []) + s["charts"] + lengths[e]})
     n, title, short = COMPARISON
     steps.append({"n": n, "id": slug(short), "nav": short, "title": title, **words[f"step{n}"], "against": None, **out["S4"]})
     return sorted(steps, key=lambda s: s["n"])

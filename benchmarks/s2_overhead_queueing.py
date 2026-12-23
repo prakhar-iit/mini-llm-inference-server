@@ -93,7 +93,8 @@ def main() -> None:
         recs = asyncio.run(run_requests(args.base_url, specs, rate, 1.0, args.seed))
         measured = [r for r in recs if r.scheduled_s >= args.warmup and r.error is None and r.timeline]
         requests += [per_request.row(str(rho), r.timeline["queued"], r.timeline["scheduled"], r.timeline["first_token"],
-                                     r.timeline["finished"], r.output_tokens, client_ttft_s=r.ttft_s) for r in measured]
+                                     r.timeline["finished"], r.output_tokens, client_ttft_s=r.ttft_s, request=i,
+                                     prompt_tokens=args.prompt_len, cached_tokens=0) for i, r in enumerate(measured)]
         wait = statistics.fmean((r.timeline["scheduled"] - r.timeline["queued"]) / 1e9 for r in measured)
         predicted = rho * service_s / (2 * (1 - rho)) if rho < 1 else None
         summ = summarize(recs, SLOS["random"], args.warmup)

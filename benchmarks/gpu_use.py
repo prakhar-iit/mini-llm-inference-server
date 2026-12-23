@@ -161,6 +161,54 @@ def phases(res: Path, tag: str, c: Cost, s5_prompt: int = 100, s6_prompt: int = 
     return rows
 
 
+def step_use(c: Cost, rows: list[dict], cached: bool = True) -> list[dict]:
+    """`*_steps.csv` rows with each step's own share of the GPU's peak added. `cached=False`: the engine without a KV cache,
+    where every step reads all the text. Same estimates as `phases`: a step's texts count as equally long."""
+    out = []
+    for r in rows:
+        s, n = r["ms"] / 1e3, r["requests"]
+        if not cached:
+            use = c.prefill(c.read_flops(r["text_tokens"], all_logits=True), s, 1)
+        elif r["phase"] == "prefill":
+            use = c.prefill(n * c.read_flops(r["prefill_tokens"] / n), s, 1, r["prefill_tokens"])
+        else:
+            use = c.decode(r["decode_tokens"], 1, r["text_tokens"] / n, s)
+        out.append({**r, **{k: v and v * 100 for k, v in use.items()}})
+    return out
+
+
+def request_use(c: Cost, r: dict, cached: bool = True) -> dict:
+    """What one request cost, from its own lengths: operations in each phase (TFLOP) and its KV when it finished (MB).
+    Requests in a batch share the GPU, so a share of its peak exists per step (`step_use`), not per request."""
+    n, out = r["prompt_tokens"], r["output_tokens"]
+    if cached:
+        pre, kv = c.read_flops(n, r["cached_tokens"]), (n + out - 1) * c.kv_bytes
+        dec = (out - 1) * (2 * (c.layer_params + c.head_params) + 4 * (n + out / 2) * c.d * c.layers)
+    else:
+        pre, kv = c.read_flops(n, all_logits=True), 0
+        dec = sum(c.read_flops(n + i, all_logits=True) for i in range(1, int(out)))
+    return {"prefill_tflop": pre / 1e12, "decode_tflop": dec / 1e12, "kv_mb": kv / 1e6}
+
+
+def write_request_use(res: Path, tag: str, c: Cost) -> Path | None:
+    """Every request of every study in one file: its times, tokens, operations and KV."""
+    rows = []
+    for path in sorted(res.glob(f"*_{tag}*_requests.csv")):
+        for r in read(path):
+            if r.get("prompt_tokens") is not None:
+                rows.append({"file": path.name.removesuffix("_requests.csv"), **{k: r.get(k) for k in (
+                    "group", "request", "prompt_tokens", "cached_tokens", "output_tokens", "queue_s", "prefill_s", "decode_s",
+                    "ttft_s", "tpot_ms", "total_s")}, **request_use(c, r, cached=r["group"] != "m0")})
+    if not rows:
+        return None
+    out = res / f"requests_{tag}.csv"
+    with open(out, "w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+    return out
+
+
 def add_steps(add, c: Cost, name: str, steps: list[dict]) -> None:
     """One engine's prefill and decode shares from its step log (nanoseconds)."""
     pre, dec = [s for s in steps if s["prefill_tokens"]], [s for s in steps if not s["prefill_tokens"]]
@@ -229,6 +277,8 @@ def main() -> None:
         w.writeheader()
         w.writerows(rows)
     print(f"wrote {out}")
+    each = write_request_use(args.results, args.tag, Cost(args.model, args.gpu))
+    print(f"wrote {each}" if each else "no per-request files with token counts")
 
 
 if __name__ == "__main__":

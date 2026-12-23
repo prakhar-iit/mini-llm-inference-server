@@ -32,6 +32,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine_check  # noqa: E402
+import memory  # noqa: E402
 import per_request  # noqa: E402
 from s1_prefill_decode import GPUS, CostModel, sync  # noqa: E402
 
@@ -71,6 +72,22 @@ def decode_step_time(model, batch: int, prompt_len: int, steps: int, device, rep
     return prefills, times[2:] if len(times) > 4 else times
 
 
+@torch.inference_mode()
+def memory_use(model, batch: int, prompt_len: int, steps: int, device) -> list[dict]:
+    """Peak GPU memory of a batch's prefill and decode steps. Not timed."""
+    per_token = memory.kv_bytes_per_token(model)
+    ids = torch.randint(0, model.config.vocab_size, (batch, prompt_len), device=device)
+    mem = memory.Memory(model, device)
+    mem.start()
+    cache = KVCache(model.config, batch, prompt_len + steps + 1, device, next(model.parameters()).dtype)
+    nxt = model(ids, kv_cache=cache, last_only=True)[:, -1].argmax(-1, keepdim=True)
+    mem.stop("prefill", batch * prompt_len * per_token)
+    for i in range(steps):
+        nxt = model(nxt, kv_cache=cache, last_only=True)[:, -1].argmax(-1, keepdim=True)
+        mem.stop("decode", batch * (prompt_len + i + 1) * per_token)
+    return mem.rows(batch)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="S3: batch-size sweep and static-batching waste")
     ap.add_argument("--model-dir", type=Path, required=True)
@@ -103,11 +120,12 @@ def main() -> None:
 
     # ---- Part A ----
     print(f"S3 part A on {info.name}: decode step vs batch size ({args.prompt_len}-token prompts)")
-    rows, reps = [], []
+    rows, reps, held = [], [], []
     for b in (int(x) for x in args.batches.split(",")):
         prefills, times = decode_step_time(model, b, args.prompt_len, args.decode_steps, info.device, args.prefill_reps)
         prefill, step = statistics.median(prefills), statistics.median(times)
         reps += [{"group": b, "phase": ph, "ms": t * 1e3} for ph, ts in (("prefill", prefills), ("decode", times)) for t in ts]
+        held += memory_use(model, b, args.prompt_len, args.decode_steps, info.device)
         ctx = args.prompt_len + args.decode_steps // 2
         flops = 2 * (cost.layer_params + cost.head_params) * b + 4 * ctx * cost.d * cost.layers * b
         bytes_read = cost.weight_bytes + b * ctx * cost.kv_bytes_per_token
@@ -130,9 +148,13 @@ def main() -> None:
         core.add_request(AddRequest(f"m{i}", [rng.randrange(3, model.config.vocab_size)
                                               for _ in range(args.prompt_len)], n, ignore_eos=True))
     finished = {}
+    mem, per_token = memory.Memory(model, info.device), memory.kv_bytes_per_token(model)
+    mem.start()
     t0 = time.perf_counter()
     while core.has_work():
-        for o in core.step().outputs:
+        out = core.step()
+        mem.core_step(core, per_token)
+        for o in out.outputs:
             if o.finished:
                 finished[o.req_id] = o
     wall = time.perf_counter() - t0
@@ -164,6 +186,12 @@ def main() -> None:
         w.writeheader()
         w.writerows(rows)
     per_request.write(out / f"s3_{tag}_reps.csv", reps)
+    memory.write(out / f"s3_{tag}_memory.csv", held)
+    memory.write(out / f"s3_{tag}_mixed_memory.csv", mem.rows("mixed"))
+    memory.write(out / f"s3_{tag}_mixed_steps.csv", mem.step_rows("mixed"), memory.STEP_FIELDS)
+    per_request.write(out / f"s3_{tag}_mixed_requests.csv", [
+        per_request.row("mixed", *(finished[f"m{i}"].timeline[k] for k in ("queued", "scheduled", "first_token", "finished")), n,
+                        request=i, prompt_tokens=args.prompt_len, cached_tokens=0) for i, n in enumerate(lens)])
     with open(out / f"s3_{tag}_mixed.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["req", "output_tokens", "queue_wait_s", "queued_to_finished_s"])

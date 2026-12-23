@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine_check  # noqa: E402
+import memory  # noqa: E402
 import per_request  # noqa: E402
 from workloads import AgentParams, TokenSource, agent_sessions  # noqa: E402
 
@@ -38,13 +39,16 @@ REPO = Path(__file__).resolve().parent.parent
 RESULTS = REPO / "results"
 
 
-def one(core: EngineCore, rid: str, prompt: list[int], max_tokens: int) -> tuple[float, int, list[int], float]:
+def one(core: EngineCore, rid: str, prompt: list[int], max_tokens: int, mem=None) -> tuple[float, int, list[int], float]:
     """Run one request alone: (TTFT seconds from queueing, prompt tokens served from cache, output tokens,
-    decode seconds)."""
+    decode seconds). `mem` keeps memory by phase and every step."""
     core.add_request(AddRequest(rid, prompt, max_tokens, ignore_eos=True))
     out_tokens, last = [], None
     while core.has_work():
-        for o in core.step().outputs:
+        step = core.step()
+        if mem is not None:
+            mem.core_step(core, memory.kv_bytes_per_token(core.model))
+        for o in step.outputs:
             out_tokens += o.new_token_ids
             last = o
     tl = last.timeline
@@ -54,7 +58,7 @@ def one(core: EngineCore, rid: str, prompt: list[int], max_tokens: int) -> tuple
 def engine(model, args, caching: bool) -> EngineCore:
     blocks = PagedKVCache.blocks_for_bytes(model.config, next(model.parameters()).dtype, int(args.kv_gb * 2**30))
     return EngineCore(model, args.max_model_len, max_batch_size=1, num_kv_blocks=blocks,
-                      enable_prefix_caching=caching, model_id=args.model_dir.name)
+                      enable_prefix_caching=caching, step_log=True, model_id=args.model_dir.name)
 
 
 def main() -> None:
@@ -86,7 +90,7 @@ def main() -> None:
     skip = set(args.skip.split(","))
     one(engine(model, args, False), "warmup", [5] * 64, 2)
 
-    rows_a, reps = [], []
+    rows_a, reps, held, steps = [], [], [], []
     if "a" not in skip:
         print(f"S6 part A on {info.name}: {args.prompt_len}-token prompts, {args.requests} requests per point, one at a time")
         rng = random.Random(args.seed)
@@ -96,8 +100,11 @@ def main() -> None:
                        for _ in range(args.requests)]
             row = {"fraction": f}
             for mode, caching in (("off", False), ("on", True)):
-                core = engine(model, args, caching)
-                runs = [one(core, f"a{i}", p, args.output_len) for i, p in enumerate(prompts)]
+                core, mem = engine(model, args, caching), memory.Memory(model, info.device)
+                mem.start()
+                runs = [one(core, f"a{i}", p, args.output_len, mem) for i, p in enumerate(prompts)]
+                held += mem.rows(f"{f}:{mode}")
+                steps += mem.step_rows(f"{f}:{mode}")
                 warm = runs[1:]  # the first request fills the cache
                 reps += [{"group": f"{f}:{mode}", "phase": ph, "ms": r[k] * 1e3} for r in warm for ph, k in (("prefill", 0), ("decode", 3))]
                 row[f"ttft_{mode}_ms"] = statistics.fmean(r[0] for r in warm) * 1e3
@@ -130,7 +137,8 @@ def main() -> None:
         print(f"S6 part B: {len(sessions)} workload C sessions, {sum(len(s.turns) for s in sessions)} turns, "
               f"round-robin, one turn at a time")
         for mode, caching in (("off", False), ("on", True)):
-            core = engine(model, args, caching)
+            core, mem = engine(model, args, caching), memory.Memory(model, info.device)
+            mem.start()
             history = {s.session_id: list(s.shared_prefix_ids) for s in sessions}
             k = 0
             while any(k < len(s.turns) for s in sessions):
@@ -139,12 +147,14 @@ def main() -> None:
                         continue
                     turn = s.turns[k]
                     history[s.session_id] += turn.new_token_ids
-                    ttft, cached, out, dec = one(core, f"{s.session_id}-{k}", history[s.session_id], turn.max_tokens)
+                    ttft, cached, out, dec = one(core, f"{s.session_id}-{k}", history[s.session_id], turn.max_tokens, mem)
                     rows_b.append({"mode": mode, "session": s.session_id, "turn": k,
                                    "prompt_tokens": len(history[s.session_id]), "cached_tokens": cached,
-                                   "ttft_ms": ttft * 1e3, "decode_ms": dec * 1e3})
+                                   "output_tokens": len(out), "ttft_ms": ttft * 1e3, "decode_ms": dec * 1e3})
                     history[s.session_id] += out
                 k += 1
+            held += mem.rows(f"agent:{mode}")
+            steps += mem.step_rows(f"agent:{mode}")
             mine = [r for r in rows_b if r["mode"] == mode]
             st = core.stats()
             rate = st.prefix_cache_hits / st.prefix_cache_queries if caching and st.prefix_cache_queries else 0.0
@@ -158,6 +168,8 @@ def main() -> None:
             w.writeheader()
             w.writerows(rows_b)
 
+    memory.write(RESULTS / f"s6_{tag}_memory.csv", held)
+    memory.write(RESULTS / f"s6_{tag}_steps.csv", steps, memory.STEP_FIELDS)
     try:
         import matplotlib
 

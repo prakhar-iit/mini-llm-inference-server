@@ -38,6 +38,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine_check  # noqa: E402
+import memory  # noqa: E402
 import per_request  # noqa: E402
 from s1_prefill_decode import GPUS, CostModel, sync  # noqa: E402
 
@@ -64,9 +65,10 @@ def pct(xs: list[float], p: float) -> float:
     return xs[min(len(xs) - 1, max(0, round(p / 100 * len(xs)) - 1))]
 
 
-def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int | None, group: str, requests: list[dict]) -> dict:
+def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int | None, group: str, requests: list[dict],
+        held: dict) -> dict:
     """All requests queued at t=0, run to completion. Token times are taken as each step returns.
-    Each request's own timings are appended to `requests`."""
+    Each request's own timings are appended to `requests`, memory by phase and every step to `held`."""
     paged = {} if num_blocks is None else {"num_kv_blocks": num_blocks}  # M4 reserves max_seqs slots instead
     core = EngineCore(model, max_model_len, step_log=True, max_batch_size=max_seqs,
                       max_num_batched_tokens=max(8192, max_model_len), **paged)
@@ -74,10 +76,13 @@ def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int | None,
         core.add_request(AddRequest(f"r{i}", prompt, n, ignore_eos=True))
     times: dict[str, list[int]] = {}
     first: dict[str, int] = {}
+    mem, per_token = memory.Memory(model, next(model.parameters()).device), memory.kv_bytes_per_token(model)
+    mem.start()
     t0 = time.perf_counter_ns()
     while core.has_work():
         out = core.step()
         now = time.perf_counter_ns()
+        mem.core_step(core, per_token)
         for o in out.outputs:
             if o.new_token_ids:
                 times.setdefault(o.req_id, []).append(now)
@@ -85,8 +90,11 @@ def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int | None,
             if o.finished:
                 t = o.timeline
                 requests.append(per_request.row(group, t["queued"], t["scheduled"], t["first_token"], t["finished"],
-                                                len(times[o.req_id])))
+                                                len(times[o.req_id]), request=int(o.req_id[1:]),
+                                                prompt_tokens=len(specs[int(o.req_id[1:])][0]), cached_tokens=0))
     wall = (time.perf_counter_ns() - t0) / 1e9
+    held.setdefault("memory", []).extend(mem.rows(group))
+    held.setdefault("steps", []).extend(mem.step_rows(group))
     if paged:
         core.check_blocks()  # R3 after every run
     log = core.step_log
@@ -235,6 +243,7 @@ def main() -> None:
     specs = [([rng.randrange(3, cfg.vocab_size) for _ in range(args.prompt_len)], rng.randint(args.out_min, args.out_max))
              for _ in range(args.requests)]
     random.seed(args.seed)
+    held: dict = m4.get("held", {})
 
     if "a" not in skip:
         slots = budget // (args.max_model_len * bpt)
@@ -246,14 +255,14 @@ def main() -> None:
             raise SystemExit("budget too small for one contiguous slot: raise --kv-gb or lower --max-model-len")
         rows, requests = ([m4["memory"]], m4["requests"]) if m4 else ([], [])
         rows.append({"mode": args.layout, **run(model, specs, args.max_model_len, slots if on_m4 else args.max_seqs, blocks,
-                                                args.layout, requests)})
+                                                args.layout, requests, held)})
         for r in rows:
             print(f"  {r['mode']:<22} running mean {r['mean_running']:6.1f} max {r['max_running']:4d}  "
                   f"{r['output_tok_s']:8.1f} tok/s  preemptions {r['preemptions']}"
                   + f"  prefill {r['prefill_s']:.1f} s  decode {r['decode_s']:.1f} s"
                   + (f"  block fill {r['block_fill']:.1%}" if r["block_fill"] else ""))
         if on_m4:
-            m4 = {"memory": rows[0], "requests": requests}
+            m4 = {"memory": rows[0], "requests": requests, "held": held}
         else:
             if len(rows) == 2:
                 print(f"  paged / contiguous throughput: {rows[1]['output_tok_s'] / rows[0]['output_tok_s']:.2f}×")
@@ -266,7 +275,7 @@ def main() -> None:
         need = -(-(args.prompt_len + args.out_max) // BLOCK_SIZE)
         for frac in (float(x) for x in args.fractions.split(",")):
             n = max(need, int(blocks * frac))
-            r = {"fraction": frac, **run(model, specs, args.max_model_len, args.max_seqs, n, str(frac), requests)}
+            r = {"fraction": frac, **run(model, specs, args.max_model_len, args.max_seqs, n, str(frac), requests, held)}
             pressure.append(r)
             print(f"  pool {frac:6.3f} ({n:6d} blocks)  running mean {r['mean_running']:6.1f}  "
                   f"preemptions {r['preemptions']:5d}  recomputed {r['recomputed_tokens']:7d} tok  "
@@ -274,6 +283,10 @@ def main() -> None:
                   f"max {r['itl_max_ms']:7.1f} ms  prefill {r['prefill_s']:.1f} s  decode {r['decode_s']:.1f} s")
         write_csv(RESULTS / f"s5_{tag}_pressure.csv", pressure)
         per_request.write(RESULTS / f"s5_{tag}_pressure_requests.csv", requests)
+
+    if held and not on_m4:
+        memory.write(RESULTS / f"s5_{tag}_gpu_memory.csv", held["memory"])
+        memory.write(RESULTS / f"s5_{tag}_steps.csv", held["steps"], memory.STEP_FIELDS)
 
     kernels = [] if on_m4 else m4.get("kernels", [])
     if "c" not in skip:
