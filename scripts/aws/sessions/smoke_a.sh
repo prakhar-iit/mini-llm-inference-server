@@ -31,10 +31,14 @@ step() {  # step <name> <timeout> <command string>
   # GPU busy %, memory-controller busy %, memory (MiB) and power (W) once per second, for the report
   nvidia-smi --query-gpu=timestamp,utilization.gpu,utilization.memory,memory.used,power.draw \
     --format=csv,noheader,nounits -lms 1000 >"$OUT/$name.gpu.csv" 2>/dev/null &
-  local logger=$!
+  local loggers=$!
+  if [[ -f "$OUT/dcgm.ok" ]]; then  # hardware counters: compute units, matrix units, memory interface active
+    dcgmi dmon -e 1002,1004,1005 -d 1000 >"$OUT/$name.dcgm.txt" 2>/dev/null &
+    loggers+=" $!"
+  fi
   timeout --kill-after=30 "$limit" bash -o pipefail -c "$cmd" >>"$OUT/$name.log" 2>&1
   rc=$?
-  kill "$logger" 2>/dev/null; wait "$logger" 2>/dev/null
+  kill $loggers 2>/dev/null; wait $loggers 2>/dev/null
   if [[ $rc -eq 0 ]]; then
     touch "$OUT/$name.ok"; echo "PASS $name $((SECONDS - t0))s" | tee -a "$OUT/summary.txt"
   else
@@ -78,6 +82,20 @@ WS="bash $OUT/with_server.sh"
 step machine 1m "nvidia-smi; lscpu; free -g; df -h" || exit 1
 # 16 GB of RAM is the same size as the 8B, so Hugging Face's CPU load needs swap.
 step swap 5m "swapon --show | grep -q swapfile || { sudo fallocate -l 24G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile; }"
+# NVIDIA DCGM, for hardware counters. Optional: without it the report shows calculated shares only.
+cat >"$OUT/dcgm_setup.sh" <<'EOS'
+set -e
+if ! command -v dcgmi >/dev/null; then
+  cuda=$(nvidia-smi | grep -oP 'CUDA Version: \K[0-9]+')
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq --install-recommends "datacenter-gpu-manager-4-cuda$cuda"
+fi
+pgrep -x nv-hostengine >/dev/null || sudo systemctl start nvidia-dcgm || sudo nv-hostengine
+sleep 3
+dcgmi profile --list --entity-id gpu:0
+timeout 20 dcgmi dmon -e 1002,1004,1005 -d 1000 -c 3 | tee /dev/stderr | grep -qE '^GPU.*[0-9]\.[0-9]'  # real numbers, not N/A
+EOS
+step dcgm 10m "bash $OUT/dcgm_setup.sh"
 step uv 5m "command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh" || exit 1
 step venv 20m "uv venv --clear --python 3.12 .venv && uv pip install --python $PY -e '.[dev,cuda]'" || exit 1
 step cuda 2m "$PY -c 'import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name())'" || exit 1
@@ -103,14 +121,17 @@ step worktrees 1m "for t in m2 m3 m4; do test -d ../minillm-\$t || git worktree 
 step s0_tiny 10m "$PY benchmarks/s0_no_cache.py --tiny --tag smoke-$NAME-tiny"
 step s0 15m "$PY benchmarks/s0_no_cache.py --model-dir $M --lengths 128,512,2048 --reps 20 --gen-tokens 32 --tag smoke-$NAME"
 step s1 15m "$PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128,512,2048 --prefill-reps 20 --decode-tokens 300 --tag smoke-$NAME"
+# One long decode, to compare the calculated memory bandwidth with DCGM's
+[[ -n "${DRY_RUN:-}" || -f $OUT/dcgm.ok ]] && step s1_check 10m "$PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128 --prefill-reps 1 --decode-tokens 1500 --tag smoke-$NAME-check"
 step s2 30m "$WS 8000 PYTHONPATH=../minillm-m2/src '--max-model-len 2048 --timeline-log $OUT/s2_timeline.jsonl' '$PY benchmarks/s2_overhead_queueing.py --base-url http://127.0.0.1:8000 --vocab-size 128256 --overhead-n 20 --service-n 20 --per-rate 200 --warmup 0 --output-len 8 --rhos 0.3,0.6,0.9 --tag smoke-$NAME'"
 step s3 30m "PYTHONPATH=../minillm-m3/src $PY benchmarks/s3_batch_sweep.py --model-dir $M --gpu l4 --batches 1,2,4,8,16 --decode-steps 32 --mixed-requests 200 --tag smoke-$NAME"
 # The real S4 data (arXiv papers, UltraChat prompts) at its real prompt length, so a broken download shows up here.
 step s4_data 20m "$WS 8000 PYTHONPATH=../minillm-m4/src '--max-model-len 8192 --max-batch-size 2' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 --tokenizer $M --a-shape 8000,16 --b-shape 64,32 --rates 0.5 --per-rate 20 --warmup 0 --tag smoke-$NAME-data'"
 # The same 200 real requests (fixed by the seed, prompts and arrival times included) to M3 and to M4.
 S4="--tokenizer $M --a-shape 2000,50 --b-shape 64,128 --rates 1 --per-rate 200 --warmup 0"
-step s4_m3 20m "$WS 8001 PYTHONPATH=../minillm-m3/src '--max-model-len 2560 --max-batch-size 4' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8001 $S4 --tag smoke-$NAME-m3'"
-step s4_m4 20m "$WS 8000 PYTHONPATH=../minillm-m4/src '--max-model-len 2560 --max-batch-size 4' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 $S4 --tag smoke-$NAME-m4'"
+# The server writes its step log when idle and appends, so: a fresh file, and a pause before the server is stopped.
+step s4_m3 20m "rm -f $OUT/s4_m3_steps.jsonl; $WS 8001 PYTHONPATH=../minillm-m3/src '--max-model-len 2560 --max-batch-size 4 --step-log $OUT/s4_m3_steps.jsonl' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8001 $S4 --tag smoke-$NAME-m3 && sleep 2'"
+step s4_m4 20m "rm -f $OUT/s4_m4_steps.jsonl; $WS 8000 PYTHONPATH=../minillm-m4/src '--max-model-len 2560 --max-batch-size 4 --step-log $OUT/s4_m4_steps.jsonl' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 $S4 --tag smoke-$NAME-m4 && sleep 2'"
 step s4_compare 5m "$PY benchmarks/s4_mixed_traffic.py --compare smoke-$NAME-m3,smoke-$NAME-m4"
 S5="--model-dir $M --kv-gb 1 --max-model-len 2048 --requests 200 --out-max 256 --batches 1,8 --contexts 256,1024"
 step s5 45m "$PY benchmarks/s5_kv_pressure.py $S5 --fractions 1,0.5,0.25,0.125 --backends torch_ref,flashinfer --tag smoke-$NAME"

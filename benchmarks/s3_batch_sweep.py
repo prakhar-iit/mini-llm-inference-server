@@ -31,6 +31,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import per_request  # noqa: E402
 from s1_prefill_decode import GPUS, CostModel, sync  # noqa: E402
 
 import minillm.engine.core  # noqa: E402
@@ -48,23 +49,25 @@ REPO = Path(__file__).resolve().parent.parent
 
 
 @torch.inference_mode()
-def decode_step_time(model, batch: int, prompt_len: int, steps: int, device) -> tuple[float, float]:
-    """(prefill seconds for the batch, median decode-step seconds) with equal-length random prompts."""
+def decode_step_time(model, batch: int, prompt_len: int, steps: int, device, reps: int = 1) -> tuple[list[float], list[float]]:
+    """(seconds of each of `reps` batch prefills, seconds of each decode step) with equal-length random prompts."""
     p = next(model.parameters())
-    cache = KVCache(model.config, batch, prompt_len + steps + 1, device, p.dtype)
-    ids = torch.randint(0, model.config.vocab_size, (batch, prompt_len), device=device)
-    sync(device)
-    t0 = time.perf_counter()
-    nxt = model(ids, kv_cache=cache, last_only=True)[:, -1].argmax(-1, keepdim=True)
-    sync(device)
-    prefill = time.perf_counter() - t0
+    prefills = []
+    for _ in range(reps):  # the decode steps below continue from the last one
+        cache = KVCache(model.config, batch, prompt_len + steps + 1, device, p.dtype)
+        ids = torch.randint(0, model.config.vocab_size, (batch, prompt_len), device=device)
+        sync(device)
+        t0 = time.perf_counter()
+        nxt = model(ids, kv_cache=cache, last_only=True)[:, -1].argmax(-1, keepdim=True)
+        sync(device)
+        prefills.append(time.perf_counter() - t0)
     times = []
     for _ in range(steps):
         t0 = time.perf_counter()
         nxt = model(nxt, kv_cache=cache, last_only=True)[:, -1].argmax(-1, keepdim=True)
         sync(device)
         times.append(time.perf_counter() - t0)
-    return prefill, statistics.median(times[2:] if len(times) > 4 else times)
+    return prefills, times[2:] if len(times) > 4 else times
 
 
 def main() -> None:
@@ -75,6 +78,7 @@ def main() -> None:
     ap.add_argument("--batches", default="1,2,4,8,16,32,64")
     ap.add_argument("--prompt-len", type=int, default=100)
     ap.add_argument("--decode-steps", type=int, default=64)
+    ap.add_argument("--prefill-reps", type=int, default=20)
     ap.add_argument("--mixed-batch", type=int, default=16, help="part B: max_batch_size of the engine")
     ap.add_argument("--mixed-requests", type=int, default=128)
     ap.add_argument("--mixed-min", type=int, default=16)
@@ -95,9 +99,11 @@ def main() -> None:
 
     # ---- Part A ----
     print(f"S3 part A on {info.name}: decode step vs batch size ({args.prompt_len}-token prompts)")
-    rows = []
+    rows, reps = [], []
     for b in (int(x) for x in args.batches.split(",")):
-        prefill, step = decode_step_time(model, b, args.prompt_len, args.decode_steps, info.device)
+        prefills, times = decode_step_time(model, b, args.prompt_len, args.decode_steps, info.device, args.prefill_reps)
+        prefill, step = statistics.median(prefills), statistics.median(times)
+        reps += [{"group": b, "phase": ph, "ms": t * 1e3} for ph, ts in (("prefill", prefills), ("decode", times)) for t in ts]
         ctx = args.prompt_len + args.decode_steps // 2
         flops = 2 * (cost.layer_params + cost.head_params) * b + 4 * ctx * cost.d * cost.layers * b
         bytes_read = cost.weight_bytes + b * ctx * cost.kv_bytes_per_token
@@ -153,6 +159,7 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
+    per_request.write(out / f"s3_{tag}_reps.csv", reps)
     with open(out / f"s3_{tag}_mixed.csv", "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["req", "output_tokens", "queue_wait_s", "queued_to_finished_s"])

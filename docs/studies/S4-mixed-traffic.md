@@ -11,6 +11,7 @@
   `--max-waiting 64`.
 - Command(s): M3 from a worktree at tag `m3` on port 8001, M4 from a worktree at tag `m4` on port
   8000 (not `main`: its prefix cache would hit on repeated prompts), then
+  servers with `--step-log <file>` for GPU utilization;
   `python benchmarks/s4_mixed_traffic.py --base-url ... --tokenizer models/Llama-3.1-8B --tag m3|m4` and
   `--compare m3,m4` (full commands in the script's docstring).
 - Correctness: G1a for M4 (`tests/test_continuous_batching.py`, fp32 exact under joins, leaves and slot reuse) and

@@ -91,6 +91,7 @@ def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int, group:
         "ttft_p50_s": pct(list(first.values()), 50) / 1e9, "ttft_p99_s": pct(list(first.values()), 99) / 1e9,
         "prefill_s": sum(r.duration_ns for r in log if r.prefill_tokens) / 1e9,
         "decode_s": sum(r.duration_ns for r in decode) / 1e9, "decode_steps": len(decode),
+        "prefill_steps": len(log) - len(decode),
         "itl_p50_ms": pct(itl, 50) * 1e3, "itl_p99_ms": pct(itl, 99) * 1e3, "itl_max_ms": max(itl) * 1e3,
     }
 

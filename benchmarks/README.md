@@ -24,8 +24,9 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `s0_no_cache.py` … `s6_shared_prefixes.py` | Study scripts (S0–S6); each docstring has the full and the smoke command (g6.xlarge) |
 | `ladder.py` | The same requests through every engine, `m0` to `m6` (each from its tag), plus FlashInfer: what each milestone adds on one workload |
 | `charts.py` | Shared chart finish: legends under the plot, plain numbers on the axes |
-| `gpu_use.py` | Share of the GPU's peak compute and memory bandwidth used by prefill and decode in every study, from saved results |
+| `gpu_use.py` | Share of the GPU's peak compute and memory bandwidth used by prefill and decode in every study, from saved results (and S4's `--step-log`); reads the run's DCGM hardware counters when it logged them |
 | `per_request.py` | Writes every request's own queue, prefill, decode, TTFT and TPOT (`*_requests.csv`), for the report's box plots; used by S2, S4, S5 and `ladder.py` |
+| `*_reps.csv` (output) | Every repeated timing of S0, S1, S3 part A (`--prefill-reps`, default 20) and S6 part A, for box plots |
 | `names.py` | The names of the milestones and studies and what each engine adds, for every chart and report. Metric definitions and formulas are in `report.py` (`METRICS`) |
 | `report.py`, `report_template.html` | One interactive HTML report from a run's result files, with the written findings from a JSON file |
 | `g2_quality.py` | G2 quality gate (perplexity + GSM8K) with baseline save/check |

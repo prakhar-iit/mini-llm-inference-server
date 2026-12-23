@@ -24,6 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import per_request  # noqa: E402
 from workloads import AgentParams, TokenSource, agent_sessions  # noqa: E402
 
 from minillm.cache.paged import PagedKVCache  # noqa: E402
@@ -81,7 +82,7 @@ def main() -> None:
     skip = set(args.skip.split(","))
     one(engine(model, args, False), "warmup", [5] * 64, 2)
 
-    rows_a = []
+    rows_a, reps = [], []
     if "a" not in skip:
         print(f"S6 part A on {info.name}: {args.prompt_len}-token prompts, {args.requests} requests per point, one at a time")
         rng = random.Random(args.seed)
@@ -94,6 +95,7 @@ def main() -> None:
                 core = engine(model, args, caching)
                 runs = [one(core, f"a{i}", p, args.output_len) for i, p in enumerate(prompts)]
                 warm = runs[1:]  # the first request fills the cache
+                reps += [{"group": f"{f}:{mode}", "phase": ph, "ms": r[k] * 1e3} for r in warm for ph, k in (("prefill", 0), ("decode", 3))]
                 row[f"ttft_{mode}_ms"] = statistics.fmean(r[0] for r in warm) * 1e3
                 row[f"cached_{mode}"] = statistics.fmean(r[1] for r in warm)
                 row[f"decode_{mode}_ms"] = statistics.fmean(r[3] for r in warm) * 1e3
@@ -110,6 +112,7 @@ def main() -> None:
             w = csv.DictWriter(fh, fieldnames=list(rows_a[0]))
             w.writeheader()
             w.writerows(rows_a)
+        per_request.write(RESULTS / f"s6_{tag}_fraction_reps.csv", reps)
 
     rows_b = []
     if "b" not in skip:

@@ -27,6 +27,7 @@ from pathlib import Path
 
 import torch
 
+import per_request
 from gpu_use import GPUS
 from minillm.device import select_device
 from minillm.model.loader import load_model
@@ -117,7 +118,7 @@ def main() -> None:
 
     timed_generation(model, 64, 4, info.device)  # warm-up
 
-    rows = []
+    rows, reps = [], []
     print("Sweep A: prefill")
     for n in (int(x) for x in args.prompt_lengths.split(",")):
         ttfts, itls = [], []
@@ -126,6 +127,7 @@ def main() -> None:
             ttfts.append(ttft)
             itls.extend(steps)
         ttft, itl = statistics.median(ttfts), statistics.median(itls)
+        reps += [{"group": n, "phase": ph, "ms": t * 1e3} for ph, ts in (("prefill", ttfts), ("decode", itls)) for t in ts]
         tflops = cost.prefill_flops(n) / ttft / 1e12
         mfu = tflops * 1e12 / peak_flops if peak_flops else None
         rows.append({"sweep": "prefill", "tokens": n, "ttft_ms": ttft * 1e3, "itl_ms": itl * 1e3,
@@ -152,6 +154,7 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
+    per_request.write(out_dir / f"s1_{tag}_reps.csv", reps)
     print(f"wrote {csv_path}")
 
     try:

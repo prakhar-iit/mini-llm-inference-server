@@ -67,7 +67,7 @@ def run_loop(model, reqs, generate, device) -> dict:
         prefill, decode = prefill + first - start, decode + end - first
         rows.append((start - t0, first - t0, end - t0, r["output"]))
     return {"wall_s": rows[-1][2] / 1e9, "prefill_s": prefill / 1e9, "decode_s": decode / 1e9, "running": 1.0,
-            "rows": rows, "preemptions": 0, "decode_steps": sum(r["output"] - 1 for r in reqs), "cached_tokens": 0}
+            "rows": rows, "preemptions": 0, "decode_steps": sum(r["output"] - 1 for r in reqs), "prefill_steps": len(reqs), "cached_tokens": 0}
 
 
 def run_core(model, reqs, tag: str, args) -> dict:
@@ -106,7 +106,7 @@ def run_core(model, reqs, tag: str, args) -> dict:
     return {"wall_s": wall, "prefill_s": sum(r.duration_ns for r in log if r.prefill_tokens) / 1e9,
             "decode_s": sum(r.duration_ns for r in dec) / 1e9, "running": statistics.fmean(r.num_seqs for r in dec),
             "rows": rows, "preemptions": sum(getattr(r, "num_preempted", 0) for r in log), "decode_steps": len(dec),
-            "cached_tokens": max(0, sum(len(r["prompt"]) for r in reqs) - sum(r.prefill_tokens for r in log))}
+            "prefill_steps": len(log) - len(dec), "cached_tokens": max(0, sum(len(r["prompt"]) for r in reqs) - sum(r.prefill_tokens for r in log))}
 
 
 def child(args) -> None:
@@ -159,7 +159,7 @@ def summarize(engine: str, r: dict) -> dict:
             "prefill_s": r["prefill_s"], "decode_s": r["decode_s"], "mean_running": r["running"],
             "ttft_mean_ms": statistics.fmean(ttft), "ttft_max_ms": max(ttft),
             "tpot_mean_ms": statistics.fmean(tpot), "preemptions": r["preemptions"], "output_tokens": tokens,
-            "decode_steps": r["decode_steps"], "cached_tokens": r["cached_tokens"]}
+            "decode_steps": r["decode_steps"], "prefill_steps": r["prefill_steps"], "cached_tokens": r["cached_tokens"]}
 
 
 def plot(rows: list[dict], title: str, path: Path) -> None:

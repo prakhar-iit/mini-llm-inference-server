@@ -23,6 +23,7 @@ from pathlib import Path
 
 import torch
 
+import per_request
 from minillm.device import select_device
 from minillm.model.config import LlamaConfig
 from minillm.model.llama import LlamaForCausalLM
@@ -39,8 +40,8 @@ def sync(device: torch.device) -> None:
 
 
 @torch.inference_mode()
-def time_forward(model, length: int, vocab: int, device: torch.device, reps: int) -> float:
-    """Median seconds for one forward pass over `length` tokens."""
+def time_forward(model, length: int, vocab: int, device: torch.device, reps: int) -> list[float]:
+    """Seconds for each of `reps` forward passes over `length` tokens."""
     ids = torch.randint(0, vocab, (1, length), device=device)
     model(ids)  # warm-up (kernel selection, allocator)
     sync(device)
@@ -50,7 +51,7 @@ def time_forward(model, length: int, vocab: int, device: torch.device, reps: int
         model(ids)
         sync(device)
         times.append(time.perf_counter() - t0)
-    return statistics.median(times)
+    return times
 
 
 @torch.inference_mode()
@@ -99,9 +100,11 @@ def main() -> None:
     out_dir = REPO / "results"
     out_dir.mkdir(exist_ok=True)
 
-    step_rows = []
+    step_rows, reps = [], []
     for length in (int(x) for x in args.lengths.split(",")):
-        sec = time_forward(model, length, vocab, info.device, args.reps)
+        times = time_forward(model, length, vocab, info.device, args.reps)
+        sec = statistics.median(times)
+        reps += [{"group": length, "phase": "step", "ms": t * 1e3} for t in times]
         step_rows.append((length, sec))
         print(f"  L={length:>6}  TTFT = every step={sec * 1e3:9.2f} ms")
 
@@ -114,6 +117,7 @@ def main() -> None:
         w.writerow(["kind", "x", "seconds"])
         w.writerows(("step_time", length, sec) for length, sec in step_rows)
         w.writerows(("cumulative", i + 1, sec) for i, sec in enumerate(cumulative))
+    per_request.write(out_dir / f"s0_{tag}_reps.csv", reps)
     print(f"wrote {csv_path}")
 
     try:

@@ -17,7 +17,7 @@ import math
 import statistics
 from pathlib import Path
 
-from gpu_use import GPUS, SHAPES, Cost, log, phases
+from gpu_use import GPUS, SHAPES, Cost, counters, log, phases
 from names import ENGINES, MEANS, STUDIES
 
 
@@ -60,7 +60,7 @@ BOX = ("Box = the middle half of the requests (p25 to p75); line = median; diamo
        "dots = single requests outside that. ")
 
 
-def boxes(label, x, groups: dict, key, unit, m=1.0, color=0, note="", log=False) -> dict:
+def boxes(label, x, groups: dict, key, unit, m=1.0, color=0, note="", log=False, unit_of="requests") -> dict:
     """One box per group of per-request rows. A log axis is used when `log` and the groups are far apart."""
     stats = [box((r[key] for r in rows), m) for rows in groups.values()]
     mid = [s["p50"] for s in stats if s and s["p50"] > 0]
@@ -68,7 +68,27 @@ def boxes(label, x, groups: dict, key, unit, m=1.0, color=0, note="", log=False)
     ns = sorted({s["n"] for s in stats if s})
     n = f"{ns[0]:,}" if len(ns) == 1 else f"{ns[0]:,} to {ns[-1]:,}"
     return view(label, x, list(groups), [(label.lower(), stats)], unit, "box", colors=[color], log=log,
-                note=note + BOX + f"Each box holds {n} requests." + (" Log scale: each gridline is 10 times the one below." if log else ""))
+                note=note + BOX + f"Each box holds {n} {unit_of}." + (" Log scale: each gridline is 10 times the one below." if log else ""))
+
+
+def pcts(label, x, groups: dict, key, unit, m=1.0, log=False, **kw) -> dict:
+    """Median, p95 and p99 side by side, from the same rows as the boxes."""
+    stats = [box((r[key] for r in rows), m) for rows in groups.values()]
+    n = min(s["n"] for s in stats if s)
+    log = log and max(s["p99"] for s in stats if s) > 100 * min(s["p50"] for s in stats if s and s["p50"] > 0)
+    return view(label, x, list(groups), [(n_, [s and s[k] for s in stats]) for n_, k in (("median (p50)", "p50"), ("p95", "p95"), ("p99", "p99"))],
+                unit, log=log, colors=[3, 4, 5], note=f"95% (p95) or 99% (p99) of requests were at least this fast. With {n} requests, p99 rests on the slowest "
+                + ("one" if n < 200 else f"{n // 100}") + "." + (" Log scale: each gridline is 10 times the one below." if log else ""), **kw)
+
+
+def repeats(path: Path, x: str, title: str, caption: str, names, phases: dict) -> list[dict]:
+    """Box plots of repeated timings ({group, phase, ms} rows); nothing if the run did not save them."""
+    rows = read(path) if path.exists() else []
+    if not rows:
+        return []
+    groups = list(dict.fromkeys(r["group"] for r in rows))
+    pick = lambda ph: {names(k): [r for r in rows if r["group"] == k and r["phase"] == ph] for k in groups}  # noqa: E731
+    return [{"title": title, "caption": caption, "views": [boxes(n, x, pick(ph), "ms", "ms", color=c, unit_of="timings") for ph, (n, c) in phases.items()]}]
 
 
 def by_group(path: Path, names: dict) -> dict:
@@ -158,8 +178,15 @@ def gpu_charts(study: str, uses: list[dict], logs: list[tuple[str, dict]]) -> li
                               colors=[int(s[0].startswith("generating")) for s in series],
                               note=("Generating (decode) only. " if len(series) == 1 and series[0][0].startswith("gen") else "")
                               + "Share of the GPU's top speed, calculated from the saved timings; estimates where requests overlap. "
-                                "A missing bar was not measured."))
+                              + ("Prefill bandwidth is a minimum: weights read once per pass, plus the KV written. " if key == "bandwidth" and len(series) > 1 else "")
+                              + "A missing bar was not measured."))
     for name, g_ in logs:
+        if "dram" in g_:
+            views.append(view(f"Hardware counters over time{name}", "seconds since the start", g_["seconds"],
+                              [("memory interface active", g_["dram"]), ("compute units active", g_["sm"]), ("matrix units active", g_["tensor"])], "% of the time", "line",
+                              note="Counted by the GPU itself (NVIDIA DCGM), once per second, model loading included. "
+                                   "Memory interface active is the measured counterpart of MBU; matrix units active, of MFU."))
+            continue
         for key, label, unit in (("busy", "GPU busy", "% of the time"), ("power", "Power", "watts"), ("memory", "Memory", "GB")):
             views.append(view(f"{label} over time{name}", "seconds since the start", g_["seconds"], [(label, g_[key])], unit, "line",
                               note=f"Average {g_['busy_mean']:.0f}% busy and {g_['power_mean']:.0f} W; peak memory {g_['memory_peak']:.1f} GB."))
@@ -193,6 +220,11 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         "metrics": {"gain": True, "head": ["Text length", "Time to first token (prefill)", "Each later token (decode)", "Decode vs no cache"],
                     "rows": [[f"{n:,} tokens", g(ttft1[n], " ms"), g(itl1[n], " ms"), times(step0[n], itl1[n]) + " faster"] for n in lens]}}
 
+    out["S0"]["charts"] += repeats(f("s0", "_reps"), "text length (tokens)", "How steady the timings are", "Every repeated timing at each text length.",
+                                   lambda k: f"{k:,.0f}", {"step": ("Time per token", 0)})
+    out["S1"]["charts"] += repeats(f("s1", "_reps"), "prompt length (tokens)", "How steady the timings are", "Every repeated prefill and every decode step at each prompt length.",
+                                   lambda k: f"{k:,.0f}", {"prefill": ("Prefill", 0), "decode": ("Decode, one step", 1)})
+
     raw = read(f("s2"))
     s2: dict = {}
     for r in raw:
@@ -217,7 +249,9 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
                 boxes("Queue per request", "load (share of capacity)", each, "queue_s", "ms", 1e3, 2, Q1),
                 boxes("Prefill per request", "load (share of capacity)", each, "prefill_s", "ms", 1e3, 0, P1),
                 boxes("Decode per request", "load (share of capacity)", each, "decode_s", "ms", 1e3, 1, D1),
-                boxes("Time to first token (TTFT)", "load (share of capacity)", each, "ttft_s", "ms", 1e3)]})
+                boxes("Time to first token (TTFT)", "load (share of capacity)", each, "ttft_s", "ms", 1e3),
+                pcts("TTFT percentiles", "load (share of capacity)", each, "ttft_s", "ms", 1e3),
+                pcts("TPOT percentiles", "load (share of capacity)", each, "tpot_ms", "ms")]})
 
     s3, mixed = read(f("s3")), read(f("s3", "_mixed"))
     b = [int(r["batch"]) for r in s3]
@@ -229,6 +263,8 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
                     "rows": [[x, g(r["prefill_ms"], " ms"), g(r["step_ms"], " ms"), g(r["tok_s"], " tok/s"), times(r["tok_s"], s3[0]["tok_s"])] for x, r in zip(b, s3)]
                     + [["200 mixed requests: median wait", "–", "–", g(statistics.median(r["queue_wait_s"] for r in mixed), " s"), "–"]]}}
 
+    out["S3"]["charts"] += repeats(f("s3", "_reps"), "requests at once", "How steady the timings are", "Every repeated batch prefill and every decode step at each batch size.",
+                                   lambda k: f"{k:.0f}", {"prefill": ("Prefill, whole batch", 0), "decode": ("Decode, one step", 1)})
     size = lambda r: next(n for top, n in ((64, "16 to 64"), (256, "65 to 256"), (512, "257 to 512")) if r["output_tokens"] <= top)  # noqa: E731
     lots = {n: [dict(r, run_s=r["queued_to_finished_s"] - r["queue_wait_s"]) for r in mixed if size(r) == n] for n in ("16 to 64", "65 to 256", "257 to 512")}
     out["S3"]["charts"].append({"title": "Static batching: short answers wait as long as long ones", "caption":
@@ -268,7 +304,9 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
             boxes("Decode per request", "engine and request type", each, "decode_s", "s", color=1, note=D1),
             boxes("Queue per request", "engine and request type", each, "queue_s", "s", color=2, note=Q1),
             boxes("Time to first token (TTFT)", "engine and request type", each, "client_ttft_s", "s"),
-            boxes("Time per output token (TPOT)", "engine and request type", each, "client_tpot_ms", "ms", color=1)]})
+            boxes("Time per output token (TPOT)", "engine and request type", each, "client_tpot_ms", "ms", color=1),
+            pcts("TTFT percentiles", "engine and request type", each, "client_ttft_s", "s"),
+            pcts("TPOT percentiles", "engine and request type", each, "client_tpot_ms", "ms", ref={"name": "target", "value": 50})]})
 
     mem, pr, ker = read(f("s5", "_memory")), read(f("s5", "_pressure")), read(f("s5", "_kernels"))
     fa = f("s5", "-fa_kernels")
@@ -302,7 +340,9 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
             boxes("Prefill per request", "memory layout", each, "prefill_s", "s", note=P1),
             boxes("Decode per request", "memory layout", each, "decode_s", "s", color=1, note=D1),
             boxes("Queue per request", "memory layout", each, "queue_s", "s", color=2, note=Q1),
-            boxes("Time per output token (TPOT)", "memory layout", each, "tpot_ms", "ms", color=1)]})
+            boxes("Time per output token (TPOT)", "memory layout", each, "tpot_ms", "ms", color=1),
+            pcts("TTFT percentiles", "memory layout", each, "ttft_s", "s"),
+            pcts("TPOT percentiles", "memory layout", each, "tpot_ms", "ms")]})
 
     s6, ag = read(f("s6", "_fraction")), read(f("s6", "_agent"))
     share = [f"{r['fraction']:.0%}" for r in s6]
@@ -319,10 +359,14 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
                     + [["Agent turns: total prefill", g(tot["ttft_ms"][0], " s"), g(tot["ttft_ms"][1], " s"), times(*tot["ttft_ms"])],
                        ["Agent turns: total decode", g(tot["decode_ms"][0], " s"), g(tot["decode_ms"][1], " s"), times(*tot["decode_ms"])]]}}
 
+    out["S6"]["charts"] += repeats(f("s6", "_fraction_reps"), "share of the prompt that repeats", "How each phase varies from request to request",
+                                   "Every request of the shared-prompt test except the first, which fills the cache.",
+                                   lambda k: "{:.0%} shared\ncache {}".format(float(k.split(":")[0]), k.split(":")[1]), {"prefill": ("Prefill per request", 0), "decode": ("Decode per request", 1)})
     turns = {n: [r for r in ag if r["mode"] == m] for m, n in (("off", "Cache off"), ("on", "Cache on"))}
     out["S6"]["charts"].append({"title": "Agent conversations, turn by turn", "caption": "Every turn of every conversation, one at a time, so there is no queue.", "views": [
         boxes("Prefill per turn", "prefix cache", turns, "ttft_ms", "ms", note="Prefill per turn = first token − turn sent. "),
-        boxes("Decode per turn", "prefix cache", turns, "decode_ms", "ms", color=1, note=D1)]})
+        boxes("Decode per turn", "prefix cache", turns, "decode_ms", "ms", color=1, note=D1),
+        pcts("TTFT percentiles", "prefix cache", turns, "ttft_ms", "ms")]})
 
     lad = read(f("ladder"))
     names = [engine_label(r['engine']) for r in lad]
@@ -341,6 +385,8 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         boxes("Time to first token (TTFT)", "engine", mine, "ttft_s", "s", log=True),
         boxes("Time per output token (TPOT)", "engine", mine, "tpot_ms", "ms", color=1),
         boxes("Total time per request", "engine", mine, "total_s", "s", color=2, note="Total = last token − request sent. ", log=True),
+        pcts("TTFT percentiles", "engine", mine, "ttft_s", "s", log=True),
+        pcts("TPOT percentiles", "engine", mine, "tpot_ms", "ms"),
     ] if mine else [
         view("Time to first token (TTFT)", "engine", names, [("average time to first token (TTFT)", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
         view("Time per output token (TPOT)", "engine", names, [("average time per token (TPOT)", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")],
@@ -352,7 +398,13 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     uses = phases(res, tag, Cost(model, gpu))
     steps = {"S0": ["s0"], "S1": ["s1"], "S2": ["s2"], "S3": ["s3"], "S4": ["s4_m3", "s4_m4"], "S5": ["s5"], "S6": ["s6"], "M": ["ladder"]}
     run = next(iter(res.glob(f"smoke_a/*{model}")), res)
-    logs = {k: [(f", {n.split('_')[1].upper()}" if len(v) > 1 else "", x) for n in v if (x := log(run / f"{n}.gpu.csv"))] for k, v in steps.items()}
+    logs = {k: [(f", {n.split('_')[1].upper()}" if len(v) > 1 else "", x) for n in v for x in (counters(run / f"{n}.dcgm.txt"), log(run / f"{n}.gpu.csv")) if x] for k, v in steps.items()}
+    check, real = f("s1", "-check"), counters(run / "s1_check.dcgm.txt")
+    if check.exists() and real and real["dram_median"] is not None:  # a long decode-only run: is the calculated bandwidth right?
+        calc = statistics.median(r["mbu"] for r in read(check) if r["sweep"] == "decode") * 100
+        out["S1"]["charts"].append({"title": "Is the calculated bandwidth right?", "caption": "One long answer, generated one token at a time. The two values are found independently.", "views": [
+            view("Decode memory bandwidth", "method", ["Calculated (MBU)", "Measured by the GPU (DCGM)"], [("memory bandwidth used", [calc, real["dram_median"]])], "% of the GPU's peak",
+                 note="Calculated = weights and KV read ÷ time ÷ peak, median step. Measured = median second in which the GPU was busy. The measured value also counts reads our formula leaves out.")]})
     for k in out:
         for chart, caption in zip([c for c in out[k]["charts"] if "caption" not in c], CAPTIONS[k], strict=True):
             chart["caption"] = caption
