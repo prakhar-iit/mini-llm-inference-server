@@ -27,7 +27,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from client import SLOS, RequestRecord, _http, run_requests, send_request, summarize, stage_ms  # noqa: E402
+from client import SLOS, RequestRecord, _http, run_requests, send_request, summarize  # noqa: E402
+from client import stage_ms as mean_stages  # noqa: E402
 from workloads import TokenSource, random_requests  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -97,7 +98,7 @@ def main() -> None:
                      "mdl_predicted_wait_ms": None if predicted is None else predicted * 1e3,
                      "ttft_p50_ms": summ["ttft_ms"]["p50"], "ttft_p99_ms": summ["ttft_ms"]["p99"],
                      "throughput_req_s": summ["requests_s"], "goodput_req_s": summ["goodput_req_s"],
-                     **stage_ms(measured)})
+                     **mean_stages(measured)})
         pred = "   (unbounded)" if predicted is None else f"  M/D/1 {predicted * 1e3:8.0f} ms"
         print(f"  rho={rho:4.2f} rate={rate:5.2f}/s  mean wait {wait * 1e3:8.0f} ms{pred}  "
               f"TTFT p99 {summ['ttft_ms']['p99']:8.0f} ms  served {summ['requests_s']:.2f}/s  "
