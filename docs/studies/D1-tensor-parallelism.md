@@ -3,7 +3,7 @@
 **Milestone:** D1 · **Compared against:** the same engine on one GPU · **Date:** code 2026-12-23; not run on a GPU
 
 ## Setup
-- Hardware: g6.12xlarge (4× L4, PCIe) for correctness and a learning run (session A of [N1](N1-70b-on-three-l4-nodes.md));
+- Hardware: g6.12xlarge (4× L4, PCIe) for correctness and a learning run (session A of [N1](N1-70b-on-two-l4-nodes.md));
   p5.48xlarge (8× H100, NVLink) for study numbers.
 - Model / dtype: Llama-3.1-8B, bf16, FlashInfer
 - Workload: N1's workloads 1 to 3

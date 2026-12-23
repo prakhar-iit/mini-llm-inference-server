@@ -3,14 +3,14 @@ D({unit:"3",n:"20 (full)",title:"AWS access for P-instances",status:"open",
 choice:"Before booking: P-instance vCPU quota (often 0 by default), Capacity Blocks for 2 nodes, a cluster placement group in one AZ, an EFA-enabled AMI, and a Budgets alarm.",why:"Multi-node work fails silently without the second node actually being available."});
 
 M({unit:"3",id:"m20",n:20,title:"Interconnects and multi-node mechanics",tags:["N1","70B"],status:"planned",
-obj:["Compare NVLink, PCIe and EFA bandwidth","Launch a 70B model across three machines","Choose between TP and PP, and watch cross-node TP crawl"],
+obj:["Compare NVLink, PCIe and EFA bandwidth","Launch a 70B model across two machines","Choose between TP and PP, and watch cross-node TP crawl"],
 lesson:`<p>Inside a node, GPUs talk over NVLink at ~900 GB/s each. Between nodes, AWS EFA gives ~50 GB/s per node on p4d and ~400 GB/s on p5: an order of magnitude less. Design rules that hold inside a box break across boxes.</p>
-<p>N1 learns the mechanics on three g6.12xlarge machines (12 L4s) over the ordinary network. Llama 70B in bf16 is about 141 GB, too big for one 96 GB machine, so more than one is really needed. Two would hold the weights with little room left; the third gives about 4× the KV cache. It runs with TP=4 inside each machine and PP=3 between them, then with a deliberately bad TP=8 across two of them. The 8B on one machine comes first, as the baseline.</p>`,
+<p>N1 learns the mechanics on two g6.12xlarge machines (8 L4s) over the ordinary network. Llama 70B in bf16 is about 141 GB, too big for one 96 GB machine, so the second is really needed. It runs with TP=4 inside each machine and PP=2 between them, then with a deliberately bad TP=8 across both. The 8B on one machine comes first, as the baseline.</p>`,
 formula:`all-reduce time ≈ 2 × bytes × (n−1)/n ÷ link bandwidth + latency × steps`,
 example:`<b>Rule of thumb</b>Tensor parallelism inside a node; pipeline parallelism, replicas or P/D disaggregation across nodes.`,
-predict:["NCCL all-reduce bandwidth over TCP between cheap instances.","Prefill time of a 2,048-token prompt on the 70B: TP=4 × PP=3 vs TP=8 across two machines.","Which is faster per token: the 70B in FP8 on one machine, or in bf16 on three?"],
-lab:{name:"N1 · Llama 70B on three 4-GPU L4 machines",why:"Learn launch, NCCL tuning and failure modes before paying p5 rates.",
-spec:[["Instance","3× g6.12xlarge (4× L4 each), 40 Gbps, same placement group"],["Model","Llama-3.1-8B first, then Llama-3.3-70B in bf16 and FP8"],["Engine","Our engine and vLLM, on the same layouts"],["Layouts","TP=4 × PP=3, TP=8 on two machines, PP=12; FP8 with TP=4 on one machine"],["Plan","docs/studies/N1-70b-on-three-l4-nodes.md"]],
+predict:["NCCL all-reduce bandwidth over TCP between two cheap instances.","Prefill time of a 2,048-token prompt on the 70B: TP=4 × PP=2 vs TP=8 across both machines.","Which is faster per token: the 70B in FP8 on one machine, or in bf16 on two?"],
+lab:{name:"N1 · Llama 70B on two 4-GPU L4 machines",why:"Learn launch, NCCL tuning and failure modes before paying p5 rates.",
+spec:[["Instance","2× g6.12xlarge (4× L4 each), 40 Gbps, same placement group"],["Model","Llama-3.1-8B first, then Llama-3.3-70B in bf16 and FP8"],["Engine","Our engine and vLLM, on the same layouts"],["Layouts","TP=4 × PP=2, TP=8, PP=8; FP8 with TP=4 on one machine"],["Plan","docs/studies/N1-70b-on-two-l4-nodes.md"]],
 metrics:[["All-reduce bus bandwidth",""],["TTFT and TPOT per layout",""],["Network bytes per second",""]],
 expected:"TP inside a machine with PP between them wins; TP across machines is much slower because every layer waits for the network."},
 learn:"Bandwidth sets the parallelism layout.",next:"The same question on EFA with a 70B model (N2).",check:["Why does TP stop at the node boundary?"]});

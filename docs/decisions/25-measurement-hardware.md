@@ -39,7 +39,7 @@ H100**. Live us-east-1 prices on 2026-11-14:
 | Multi-GPU correctness: D1–D3, Moonlight K1–K5 code | 4× L4, PCIe | g6.12xlarge | Correctness only; no NVLink, so no performance numbers (this settles decision 16) |
 | **Phase 1 official: S0–S11** (8B, plus vLLM for S11) | **1× H100 80 GB** | **p5.4xlarge** | The cheapest official GPU; the whole chain on one card; has FP8, so S9a's prefill prediction can be tested |
 | **Phase 2: D1–D5** | **8× H100, NVLink** | **p5.48xlarge** | Same chip as Phase 1, so Phase 1's numbers are the TP=1 baseline; local NVMe for D4 |
-| Phase 3: N1 | 3× 4× L4, PCIe | 3× g6.12xlarge over TCP | Learning run (amendment 2026-12-23) |
+| Phase 3: N1 | 2× 4× L4, PCIe | 2× g6.12xlarge over TCP | Learning run (amendment 2026-12-23) |
 | Phase 3: N2–N4, P1–P3 | 2× 8× H100 | 2× p5.48xlarge, EFA | Same chip; EFA at 3,200 Gbps. p4d's 400 Gbps would dominate the KV-transfer results |
 | Phase 3: P4 | none | API calls | |
 | Phase 4: EKS stack, self-host vs API cost | 8× H100 | p5.48xlarge node groups | The cost comparison uses the hardware it would serve on |
@@ -65,8 +65,8 @@ runs only: **no first-pass study numbers**. Every study number, S0 included, com
 only as M10's draft model and S8's small model.
 
 ## Amendment 2026-12-23: N1 runs the 70B on L4s
-N1 was launch mechanics on 2× g6.xlarge with nothing measured. It now runs Llama-3.3-70B on 3× g6.12xlarge, with our engine and vLLM, and
-does record timings. The 70B in bf16 can't fit on one such machine, so more than one is really needed; the third is for KV cache (about 4× what two leave). Timings compare layouts on
+N1 was launch mechanics on 2× g6.xlarge with nothing measured. It now runs Llama-3.3-70B on 2× g6.12xlarge with vLLM, and
+does record timings. The 70B in bf16 can't fit on one such machine, so the second is really needed. Timings compare layouts on
 the same L4s only. They stay learning results: the L4s have no NVLink, so they say nothing about the H100 studies.
 
 ## Rejected

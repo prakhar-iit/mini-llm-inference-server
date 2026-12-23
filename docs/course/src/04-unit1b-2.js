@@ -1,5 +1,5 @@
 D({unit:"0",n:"25",title:"Measurement hardware per experiment",status:"decided",
-choice:"One measurement GPU per chain of studies. L4 (g6.xlarge, $0.80/h) for development, tests and smoke runs (no study numbers); g6.12xlarge (4× L4) for multi-GPU correctness, and three of them for N1's 70B learning run; 1× H100 (p5.4xlarge, $6.88/h) for Phase 1 official S0–S11; 8× H100 (p5.48xlarge) for Phases 2–4; p5en (8× H200) for Kimi K2. When the GPU changes, remeasure the baseline and report MBU/MFU next to the milliseconds.",
+choice:"One measurement GPU per chain of studies. L4 (g6.xlarge, $0.80/h) for development, tests and smoke runs (no study numbers); g6.12xlarge (4× L4) for multi-GPU correctness, and two of them for N1's 70B learning run; 1× H100 (p5.4xlarge, $6.88/h) for Phase 1 official S0–S11; 8× H100 (p5.48xlarge) for Phases 2–4; p5en (8× H200) for Kimi K2. When the GPU changes, remeasure the baseline and report MBU/MFU next to the milliseconds.",
 why:"Bandwidth sets decode time and compute sets prefill time, so a GPU change moves every number. Keeping one chip, the H100, from Phase 1 to Phase 4 means each gain comes from the code. The single-H100 p5.4xlarge is the cheapest official GPU and has FP8 for S9a."});
 
 D({unit:"0",n:"20 (partial), 21",title:"Budget and AWS access before the first instance",status:"open",
@@ -120,7 +120,7 @@ next:"Pipeline stages; then replicas and routing.",
 check:["Why two all-reduces per layer rather than one?"]});
 
 D({unit:"2",n:"13",title:"Pipeline-parallelism gap",status:"decided",
-choice:"Build D1b (PP with any number of stages) in the mini server, before N1's three-machine session. vLLM runs the same layouts for comparison. Settled by decision 26.",why:"Building it is how you learn it, and the 70B in bf16 can't run on several 4-GPU machines without a layout that spans them."});
+choice:"Build D1b (2-stage PP) in the mini server, before N1's two-machine session. vLLM runs the same layouts for comparison. Settled by decision 26.",why:"Building it is how you learn it, and the 70B in bf16 can't run on two 4-GPU machines without a layout that spans them."});
 
 M({unit:"2",id:"m15",n:15,title:"Pipeline parallelism",tags:["D1b"],status:"planned",
 obj:["Split layers into stages","Predict the bubble fraction"],

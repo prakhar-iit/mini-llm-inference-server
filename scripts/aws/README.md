@@ -6,7 +6,7 @@ copy results out, stop.
 | Instance | GPUs | Use |
 |---|---|---|
 | g6.xlarge | 1× L4 24 GB | CUDA path, tests, smoke runs (no study numbers) |
-| g6.12xlarge | 4× L4 (PCIe, no NVLink) | Multi-GPU correctness (D1–D3); three of them for N1 ([plan](../../docs/studies/N1-70b-on-three-l4-nodes.md)) |
+| g6.12xlarge | 4× L4 (PCIe, no NVLink) | Multi-GPU correctness (D1–D3); two of them for N1 ([plan](../../docs/studies/N1-70b-on-two-l4-nodes.md)) |
 | p5.4xlarge | 1× H100 80 GB | Phase 1 official numbers, S0–S11 |
 | p5.48xlarge | 8× H100 80 GB (NVLink, EFA) | Phases 2–4 performance, multi-node over EFA |
 | p5en.48xlarge | 8× H200 141 GB | Phase 5 (Kimi K2) |

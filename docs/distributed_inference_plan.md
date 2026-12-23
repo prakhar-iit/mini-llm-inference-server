@@ -87,7 +87,7 @@ step that follows it. A milestone is done when its tests pass and its study note
 
 **Phase 2 — Distributed, one node**
 20. ⚑ 16 Multi-GPU dev hardware → D1 Tensor parallelism *(code written 2026-12-23, ahead of N1; decision 26)*
-21. ⚑ 13 Pipeline-parallelism gap → D1b (needed for N1's three-machine session; decision 26)
+21. ⚑ 13 Pipeline-parallelism gap → D1b (needed for N1's two-machine session; decision 26)
 22. ⚑ 10, 11 Systems language, router state → D2 Router
 23. ⚑ 14 KV transfer → D3 P/D disaggregation
 24. ⚑ 12, 19 Session API, tier eviction → D4 KV tiering
@@ -323,7 +323,7 @@ Every step reruns G1 against the single-GPU engine: distributed output must matc
 | Order | ⚑ Decide first | # | Build | Study | What it demonstrates |
 |---|---|---|---|---|---|
 | 1 | 16 | D1 | **Tensor parallelism** across 2–4 GPUs (column/row split, NCCL all-reduce) | Latency vs per-GPU throughput at TP=1/2/4; share of step time in all-reduce | Two all-reduces per layer; TP buys latency, not efficiency |
-| 2 | 13 | D1b | **Pipeline parallelism**, any number of stages, in our engine (decision 26), before N1's three-machine session | Bubble fraction vs micro-batch count | Sets up N2's TP vs TP+PP comparison |
+| 2 | 13 | D1b | **Pipeline parallelism**, 2 stages, in our engine (decision 26), before N1's two-machine session | Bubble fraction vs micro-batch count | Sets up N2's TP vs TP+PP comparison |
 | 3 | 10, 11 | D2 | **Multi-replica + router**: round-robin vs least-loaded vs prefix/session-aware | Workload C at rising load: hit rate, p99 TTFT, goodput per policy | Cache-aware routing; the agent-serving differentiator |
 | 4 | 14 | D3 | **Prefill/decode disaggregation**: prefill on one GPU, decode on another, KV transfer between them | SLO attainment vs colocated **with chunked prefill** (M7) | When separating the phases pays (DistServe-style), and when transfer cost eats it |
 | 5 | 12, 19 | D4 | **KV-cache tiering, single node**: offload idle KV (e.g. during agent tool calls) HBM → CPU DRAM → local NVMe, restore on resume | Fetch-vs-recompute crossover per tier and prompt length | Ties directly to patent US12547545B2 (HA via in-memory cache). Phase 3 takes it cluster-wide |
@@ -333,7 +333,7 @@ Every step reruns G1 against the single-GPU engine: distributed output must matc
 Phase 2 stays inside one 8-GPU box. This phase crosses the node boundary, where bandwidth drops by an
 order of magnitude and the design rules change.
 
-⚑ **Decision 20 in full before N2** (P-instance quota, Capacity Blocks, placement group, EFA AMI). N1 needs only 144 vCPUs of
+⚑ **Decision 20 in full before N2** (P-instance quota, Capacity Blocks, placement group, EFA AMI). N1 needs only 96 vCPUs of
 G-instance quota.
 
 **Interconnect facts to design around:**
@@ -347,7 +347,7 @@ disaggregation across nodes. Each experiment below either confirms the rule or f
 
 | # | Build / experiment | What it demonstrates |
 |---|---|---|
-| N1 | **Llama 70B on three g6.12xlarge (12× L4)** with our engine and vLLM, over the ordinary network: all-reduce tests, TP=4 inside each machine with PP=3 between them, then TP=8 across two of them to watch it crawl. Starts with the 8B on one machine. Runs next, ahead of the rest of Phases 1b and 2 (2026-12-23). Plan and predictions: [N1 note](studies/N1-70b-on-three-l4-nodes.md) | Multi-node launch, TP and PP, network cost, failure modes — for about $70, not on p5 time |
+| N1 | **Llama 70B on two g6.12xlarge (8× L4)** with our engine and vLLM, over the ordinary network: all-reduce tests, TP=4 inside each machine with PP=2 between them, then TP=8 across both to watch it crawl. Starts with the 8B on one machine. Runs next, ahead of the rest of Phases 1b and 2 (2026-12-23). Plan and predictions: [N1 note](studies/N1-70b-on-two-l4-nodes.md) | Multi-node launch, TP and PP, network cost, failure modes — for about $50, not on p5 time |
 | N2 | **Parallelism layout on 2× p5.48xlarge over EFA**: 70B model, TP=16 vs TP=8 + PP=2 | Why TP stops at the node boundary; pipeline bubbles vs all-reduce cost |
 | N3 | **Cross-node P/D disaggregation** (extends D3): prefill on node A, decode on node B, KV shipped over EFA | Prediction: 70B with fp8 KV ≈ 160 KB/token, so an 8K prompt ≈ 1.3 GB → ~26 ms on p4d, ~3 ms on p5, vs hundreds of ms to recompute (bf16 KV doubles the transfer). Moving bytes beats recomputing for long prompts; for short ones, fixed transfer overhead can flip it. Find the crossover |
 | N4 | **Replicas on both nodes behind the D2 router**, with cross-node cache-aware routing | Routing to where the prefix already lives vs load balance; the cost of a cross-node cache miss |
