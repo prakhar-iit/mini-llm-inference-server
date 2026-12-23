@@ -40,8 +40,7 @@ codes: milestones M0–M6 (git tags `m0`–`m6`) and studies S0–S6.
 Step 9's kernel is FlashInfer. PyTorch's standard attention can already pick a FlashAttention kernel in steps 1–5, so what is new
 in step 9 is a fast kernel that reads the paged cache in place.
 
-The studies come in three parts, matching the phases above: **1. single node, single GPU** (these nine steps), **2. single node,
-multiple GPUs** (Phase 2), **3. multiple nodes, multiple GPUs** (Phase 3). Parts 2 and 3 are not built yet.
+These nine steps all run on a single node with a single GPU.
 
 ## Layout
 
