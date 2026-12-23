@@ -21,7 +21,7 @@ import statistics
 from pathlib import Path
 
 from crosscheck import checks
-from gpu_use import GPUS, SHAPES, Cost, counters, log, phases, request_use, step_use
+from gpu_use import GPUS, SHAPES, Cost, counters, engine_counters, log, phases, request_use, step_use
 from names import COMPARISON, ENGINES, MEANS, ORDER, SHORT, axis
 
 
@@ -154,6 +154,32 @@ def engine_by_length(res: Path, tag: str, c: Cost, engine: str) -> list[dict]:
     count = len(next(iter(each.values())))
     return [{"title": "Time, compute and memory at each text length", "views": views,
              "caption": f"{count} requests sent at once at each length; half of every prompt is shared text."}]
+
+
+def lengths_overview(res: Path, tag: str, c: Cost, engines: list[str], last: str) -> list[dict]:
+    """The text-length runs for the short report: speed of some engines, then GPU use and memory of the last one, by phase."""
+    runs = {}
+    for path in res.glob(f"ladder_{tag}-len*_steps.csv"):
+        stem = path.name.removesuffix("_steps.csv")
+        runs[int(stem.rsplit("-len", 1)[1])] = {"speed": {r["engine"]: r["tok_s"] for r in read(res / f"{stem}.csv")},
+                                                "memory": {r["phase"]: r for r in read(res / f"{stem}_memory.csv") if r["group"] == last},
+                                                "steps": step_use(c, [r for r in read(path) if r["group"] == last])}
+    if not runs:
+        return []
+    ns, x = sorted(runs), "prompt length (tokens)"
+    labels = [f"{n:,}" for n in ns]
+
+    def used(n, ph, key):  # share over the whole phase: each step counts for as long as it took
+        rows = [r for r in runs[n]["steps"] if r["phase"] == ph]
+        return sum(r[key] * r["ms"] for r in rows) / sum(r["ms"] for r in rows)
+
+    both = (("reading prompts (prefill)", "prefill"), ("generating (decode)", "decode"))
+    return [{"title": "Speed", "views": [view("Output throughput", x, labels, [(SHORT[e], [runs[n]["speed"][e] for n in ns]) for e in engines], "tokens/s", log=True, colors=[0, 1, 2, 5],
+                                              note="Log scale: each gridline is 10 times the one below.")]},
+            {"title": "Compute", "views": [view(name, x, labels, [(s, [used(n, ph, key) for n in ns]) for s, ph in both], "% of the GPU's peak", colors=[0, 1])
+                                           for name, key in (("Compute (MFU)", "compute"), ("Memory speed (MBU)", "bandwidth"))]},
+            {"title": "Memory", "views": [view(name, x, labels, [(s, [runs[n]["memory"][ph][key] for n in ns]) for s, ph in both], "GB", colors=[0, 1])
+                                          for name, key in (("KV cache", "kv_gb"), ("Peak GPU memory", "peak_gb"))]}]
 
 
 def by_group(path: Path, names: dict) -> dict:
@@ -500,6 +526,17 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     out["S3"]["charts"] += memory_chart(f("s3", "_memory"), "requests at once", lambda k: f"{k:.0f}", both, "Requests with equal prompts of 100 tokens.")
     out["S5"]["charts"] += memory_chart(f("s5", "_gpu_memory"), "KV memory layout and size", lambda k: {"contiguous": "Reserved", "paged": "Paged"}.get(k) or f"Paged\n{float(k) * 100:.3g}%", both, "200 requests sent at once.")
     out["S6"]["charts"] += memory_chart(f("s6", "_memory"), "test", lambda k: "{}\ncache {}".format(*(lambda a, b: ("agents" if a == "agent" else f"{float(a):.0%} shared", b))(*k.split(":"))), both, "One request at a time.")
+    found = engine_counters(run / "ladder.dcgm.txt", [r["wall_s"] for r in lad])
+    real_use = None
+    if found:  # each engine's whole run, calculated and measured
+        share = {(r["case"], r["phase"], k): r[k] for r in uses if r["study"] == "M" for k in ("compute", "bandwidth")}
+        calc = lambda k: [100 * sum(share[r["engine"], ph, k] * r[f"{ph}_s"] for ph in ("prefill", "decode")) / r["wall_s"] for r in lad]  # noqa: E731
+        real_use = {"title": "Our calculations against the GPU's own counters", "caption": "The same 100 requests, each engine's whole run. The calculated shares come from "
+                    "timings and the model's size; the measured ones from NVIDIA DCGM, once per second.", "views": [
+                        view("Memory speed", "engine", names, [("calculated (MBU)", calc("bandwidth")), ("measured: memory interface active", [m[2] for m in found])], "%", colors=[1, 4],
+                             note="MBU counts only weights and KV read, so the measured value should be higher."),
+                        view("Compute", "engine", names, [("calculated (MFU)", calc("compute")), ("measured: matrix units active", [m[1] for m in found])], "%", colors=[0, 4],
+                             note="Not the same quantity: MFU compares with the GPU's top clock speed; the counter is the share of time the matrix units were busy, at whatever speed they ran.")]}
     lengths = {r["engine"]: engine_by_length(res, tag, Cost(model, gpu), r["engine"]) for r in lad}
     studies = make_steps(out, words, lad, mine, uses, logs, m4, kv, nice, f("ladder", "_memory"), lengths)
     where = {"S0": SHORT["m0"], "S1": SHORT["m1"], "S2": SHORT["m2"], "S3": SHORT["m3"], "S4": COMPARISON[2], "S5": SHORT["m5"], "S6": SHORT["m6"], "M0–M6": "All engines"}
@@ -515,7 +552,8 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
              "engines": {"head": ["Name", "What it adds to the one before", "Code"], "rows": [[ENGINES[k], v, f"tag {k[:2]}"] for k, v in MEANS.items()]},
              "test": words["test"], "example": words["example"]}
     hero_memory = memory_chart(f("ladder", "_memory"), "engine", engine_label, {"prefill": "prefill", "decode": "decode"}, "The same 100 requests on every engine, over the whole run.")
-    return {"heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
+    overview = lengths_overview(res, tag, Cost(model, gpu), ["m0", "m1", "m4", "m6fi"], "m6fi")
+    return {"counters": real_use, "overview": overview, "heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
 
 
 def change(now, before, higher_is_better) -> str:
@@ -631,6 +669,14 @@ EXEC_CHARTS = {  # names.ORDER: [(chart title, views to keep)], one insight each
 }
 
 
+CROSSCHECK_LENGTHS = {"617", "646", "617 tokens", "646 tokens"}  # measured only to compare two studies; noise in a demo
+
+
+def without(v: dict, drop: set) -> dict:
+    keep = [i for i, x in enumerate(v["labels"]) if x not in drop]
+    return {**v, "labels": [v["labels"][i] for i in keep], "series": [{**x, "values": [x["values"][i] for i in keep]} for x in v["series"]]}
+
+
 def executive(full: dict, words: dict, lad: list[dict]) -> dict:
     """The demo version: per engine one line, three numbers, the charts that carry the finding, one takeaway."""
     text = words["exec"]
@@ -639,7 +685,7 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
 
     def pick(step, n, title, labels, insight) -> dict:
         chart = next(c for c in step["charts"] if c["title"] == title)
-        views = [dict(v, note="") for want in labels for v in chart["views"] if v["label"] == want]
+        views = [without(dict(v, note=""), CROSSCHECK_LENGTHS) for want in labels for v in chart["views"] if v["label"] == want]
         assert len(views) == len(labels), (n, title, labels)
         return {"title": insight["says"], "caption": insight["shows"], "views": views}
 
@@ -659,8 +705,15 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
         steps.append({"id": s["id"], "nav": s["nav"], "title": s["title"], "what": t["what"], "takeaway": t["takeaway"], "kpis": t.get("kpis") or numbers(n),
                       "charts": [pick(s, n, title, labels, i) for (title, labels), i in zip(EXEC_CHARTS[n], t["insights"], strict=True)]})
     last = full["studies"][-1]
+    shown = lambda chart, says, labels=None: {"title": says["says"], "caption": says["shows"], "views": [  # noqa: E731
+        dict(v, note="") for v in chart["views"] if labels is None or v["label"] in labels]}
+    spread = shown(full["user"], text["spread"], ["Time to first token (TTFT)", "Time per output token (TPOT)", "Prefill per request", "Decode per request"]) if "spread" in text else None
+    if spread:  # the two times a user notices first
+        spread["views"].sort(key=lambda v: "per request" in v["label"])
+    by_len = {"what": text["lengths"]["what"], "takeaway": text["lengths"]["takeaway"],
+              "charts": [shown(ch, i) for ch, i in zip(full["overview"], text["lengths"]["insights"], strict=True)]} if "lengths" in text and full["overview"] else None
     hero = pick(last, order[-1], FAR, ["Output throughput", "TTFT", "TPOT", "Prefill and decode time"], text["hero"])
-    return {"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "studies": steps,
+    return {"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "lengths": by_len, "studies": steps,
             "learned": text["learned"], "next": text["next"], "status": text["status"]}
 
 

@@ -240,6 +240,28 @@ def counters(path: Path, points: int = 60) -> dict | None:
             "dram": [t[2] for t in thin], "dram_median": active[len(active) // 2] if active else None}
 
 
+def engine_counters(path: Path, walls: list[float]) -> list[list[float]] | None:
+    """The ladder's DCGM log cut into its engines: average compute, matrix and memory-interface activity (0-100) of each. Engines are
+    the busy stretches between model loads; None unless there is one per run time in `walls`, of about that length."""
+    rows = []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        try:
+            if line.startswith("GPU"):
+                rows.append([float(x) * 100 for x in line.split()[-3:]])
+        except ValueError:
+            continue
+    runs: list[list[int]] = []
+    for i, r in enumerate(rows):
+        if r[0] > 30:
+            if runs and i - runs[-1][1] <= 3:
+                runs[-1][1] = i
+            else:
+                runs.append([i, i])
+    if len(runs) != len(walls) or any(abs(b - a + 1 - w) > max(3, 0.05 * w) for (a, b), w in zip(runs, walls)):
+        return None
+    return [[sum(r[k] for r in rows[a + 1:b]) / (b - a - 1) for k in range(3)] for a, b in runs]  # without the first and last, partly idle, second
+
+
 def log(path: Path, points: int = 60) -> dict | None:
     """One study's nvidia-smi log (written once per second by smoke_a.sh): averages, peaks and a thinned timeline."""
     if not path.exists():

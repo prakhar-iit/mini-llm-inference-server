@@ -24,7 +24,7 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `s0_no_cache.py` … `s6_shared_prefixes.py` | Study scripts (S0–S6); each docstring has the full and the smoke command (g6.xlarge) |
 | `ladder.py` | The same requests through every engine, `m0` to `m6` (each from its tag), plus FlashInfer: what each milestone adds on one workload. `--prompt-len N` gives every request exactly N tokens, to compare text lengths |
 | `charts.py` | Shared chart finish: legends under the plot, plain numbers on the axes |
-| `gpu_use.py` | Share of the GPU's peak compute and memory bandwidth used by prefill and decode in every study, from saved results (and S4's `--step-log`); reads the run's DCGM hardware counters when it logged them. Also writes `requests_<tag>.csv`: every request of every study with its times, tokens, operations and KV |
+| `gpu_use.py` | Share of the GPU's peak compute and memory bandwidth used by prefill and decode in every study, from saved results (and S4's `--step-log`); reads the run's DCGM hardware counters when it logged them, and cuts `ladder.py`'s into engines (`engine_counters`) to compare with the calculated shares. Also writes `requests_<tag>.csv`: every request of every study with its times, tokens, operations and KV |
 | `per_request.py` | Writes every request's own queue, prefill, decode, TTFT and TPOT (`*_requests.csv`), for the report's box plots; used by S2, S3 part B, S4, S5 and `ladder.py` |
 | `*_reps.csv` (output) | Every repeated timing of S0, S1, S3 part A (`--prefill-reps`, default 20) and S6 part A, for box plots |
 | `engine_check.py` | Stops a study that would run on the wrong engine version, and records the version it ran in `engines_<tag>.csv` |
@@ -32,7 +32,7 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `memory.py` | Peak GPU memory by phase: weights, KV cache holding text, everything else (`*_memory.csv` from S0, S1, S3, S6 and `ladder.py`; S5's is `*_gpu_memory.csv`). Also every engine step's time, tokens, KV and peak memory (`*_steps.csv` from S3 part B, S5, S6 and `ladder.py`) |
 | `complete.py` | Exits 1 and names what is missing if a run did not record every request, phase, engine and text length it should |
 | `names.py` | The names of the engines and what each adds, for every chart and report. Metric definitions and formulas are in `report.py` (`METRICS`) |
-| `report.py`, `report_template.html` | Two interactive HTML reports from a run's result files, one section per engine in order: a short one for a demo (`--out`) and one with every chart, table and check (`--full`), with the written findings from a JSON file |
+| `report.py`, `report_template.html` | Two interactive HTML reports from a run's result files, one section per engine in order: a short one for a demo (`--out`; includes a box plot of every request and speed, compute and memory by text length) and one with every chart, table and check (`--full`), with the written findings from a JSON file |
 | `g2_quality.py` | G2 quality gate (perplexity + GSM8K) with baseline save/check |
 
 ```bash
