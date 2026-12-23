@@ -192,14 +192,14 @@ def plot(rows: list[dict], title: str, path: Path) -> None:
     import matplotlib.pyplot as plt
 
     from charts import finish
-    from names import ENGINES
+    from names import axis
 
-    names = [f"{ENGINES[r['engine']].replace(' ', chr(10), 1)}\n({r['engine'][:2].upper()})" for r in rows]
+    names = [axis(r['engine']) for r in rows]
     fig, axes = plt.subplots(2, 2, figsize=(17, 9))
     a, b, c, d = axes.flat
     a.bar_label(a.bar(names, [r["tok_s"] for r in rows], color="tab:blue"),
                 labels=[f"{r['tok_s']:.0f}\n({r['tok_s'] / rows[0]['tok_s']:.1f}×)" for r in rows])
-    a.set(ylabel="Total speed (tokens per second)", title="Total speed (and gain over the first engine)")
+    a.set(ylabel="Output throughput (tokens per second)", title="Output throughput (and gain over the naive engine)")
     a.margins(y=0.18)
     b.bar(names, [r["prefill_s"] for r in rows], label="reading prompts (prefill)")
     b.bar(names, [r["decode_s"] for r in rows], bottom=[r["prefill_s"] for r in rows], label="generating (decode)")

@@ -153,7 +153,7 @@ def main() -> None:
     a.set(xlabel="Text length so far (tokens)", ylabel="Time for each new token (ms)", title="Without a cache, longer text makes every token slower")
     b.plot(range(1, len(cumulative) + 1), cumulative)
     b.set(xlabel="Tokens generated", ylabel="Total time (seconds)", title="Total time to generate an answer")
-    fig.suptitle(f"Study S0: generating without a KV cache ({name} on {info.name})")
+    fig.suptitle(f"Naive Inference Engine ({name} on {info.name})")
     finish(fig, out_dir / f"s0_{tag}.png")
 
 

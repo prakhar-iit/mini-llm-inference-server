@@ -1,4 +1,6 @@
-# S3 — Batch size, and the cost of static batching
+# S3 — Step 4: Inference Engine with Static Batching, KV Cache
+
+Question: Batch size, and the cost of static batching.
 
 **Milestone:** M3 · **Compared against:** git tag `m2` (one request at a time) · **Date:**
 

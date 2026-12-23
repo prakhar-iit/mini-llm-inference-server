@@ -1,4 +1,6 @@
-# S5 — Memory pressure: contiguous slots vs a paged pool
+# S5 — Step 7 (part C: step 9): Inference Engine with Continuous Batching, KV Cache, PagedKV Cache
+
+Question: Memory pressure: contiguous slots vs a paged pool.
 
 **Milestone:** M5a (kernel part: M5b, M5c) · **Compared against:** git tag `m4` (contiguous slots) · **Date:**
 

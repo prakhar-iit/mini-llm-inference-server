@@ -1,4 +1,6 @@
-# S6 — Shared prompts: prefix caching on vs off
+# S6 — Step 8: Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache
+
+Question: Shared prompts: prefix caching on vs off.
 
 **Milestone:** M6 · **Compared against:** M6 with `enable_prefix_caching=False` (same build; git tag `m5` once
 tagged) · **Date:**

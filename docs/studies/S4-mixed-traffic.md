@@ -1,4 +1,6 @@
-# S4 — Mixed traffic: static vs continuous batching
+# S4 — Step 5 and 6: Continuous Batching, and the comparison with Static Batching
+
+Question: Mixed traffic: static vs continuous batching.
 
 **Milestone:** M4 · **Compared against:** git tag `m3` (static batching) · **Date:**
 

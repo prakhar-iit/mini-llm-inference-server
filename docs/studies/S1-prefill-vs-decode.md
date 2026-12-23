@@ -1,4 +1,6 @@
-# S1 — Prefill vs decode
+# S1 — Step 2: Inference Engine with KV Cache
+
+Question: Prefill vs decode.
 
 **Milestone:** M1 · **Compared against:** git tag `m0` (S0, no cache) · **Date:**
 

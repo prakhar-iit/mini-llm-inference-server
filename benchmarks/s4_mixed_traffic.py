@@ -35,7 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import per_request  # noqa: E402
 from client import SLOS, RequestRecord, pct, run_requests, stage_ms  # noqa: E402
-from names import ENGINES  # noqa: E402
+from names import SHORT  # noqa: E402
 from workloads import TokenSource, mix, random_requests, workload_a, workload_b  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -120,7 +120,7 @@ def measure(args) -> None:
 def plain(tag: str) -> str:
     """A chart label for an engine: its tag's last part, in words."""
     end = tag.rsplit("-", 1)[-1]
-    return f"{ENGINES[end]} ({end.upper()})" if end in ENGINES else end
+    return SHORT[end] if end in SHORT else end
 
 
 def compare(tags: list[str]) -> None:

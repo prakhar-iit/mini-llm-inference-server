@@ -30,8 +30,8 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `engine_check.py` | Stops a study that would run on the wrong engine version, and records the version it ran in `engines_<tag>.csv` |
 | `crosscheck.py` | Compares numbers that two studies both measured; exits 1 if any pair differs by more than 5% |
 | `memory.py` | Peak GPU memory by phase: weights, KV cache holding text, everything else (`*_memory.csv` from S0, S1 and `ladder.py`) |
-| `names.py` | The names of the milestones and studies and what each engine adds, for every chart and report. Metric definitions and formulas are in `report.py` (`METRICS`) |
-| `report.py`, `report_template.html` | One interactive HTML report from a run's result files, with the written findings from a JSON file |
+| `names.py` | The names of the nine steps and what each adds, for every chart and report. Metric definitions and formulas are in `report.py` (`METRICS`) |
+| `report.py`, `report_template.html` | Two interactive HTML reports from a run's result files, one section per step in order: a short one for a demo (`--out`) and one with every chart, table and check (`--full`), with the written findings from a JSON file |
 | `g2_quality.py` | G2 quality gate (perplexity + GSM8K) with baseline save/check |
 
 ```bash

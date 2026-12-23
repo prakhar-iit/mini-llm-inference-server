@@ -22,17 +22,26 @@ Full roadmap, in build order: [`docs/distributed_inference_plan.md`](docs/distri
 
 ### Names
 
-Each milestone adds one thing to the engine, and each study tests it. Charts and reports take these from `benchmarks/names.py`.
+Charts, reports and the course describe the engine as nine steps, named in `benchmarks/names.py`. Code and files keep the short
+codes: milestones M0–M6 (git tags `m0`–`m6`) and studies S0–S6.
 
-| Milestone | Name | Study | Name |
+| Step | Name | Git tag | Study |
 |---|---|---|---|
-| M0 | No Cache | S0 | Cost of No Cache |
-| M1 | KV Cache | S1 | Prefill vs Decode |
-| M2 | Web Server | S2 | Server Overhead and Queueing |
-| M3 | Static Batching | S3 | Batch Size |
-| M4 | Continuous Batching | S4 | Mixed Traffic |
-| M5 | Paged Memory | S5 | Memory Pressure |
-| M6 | Prefix Cache | S6 | Shared Prompts |
+| 1 | Naive Inference Engine | `m0` | S0 |
+| 2 | Inference Engine with KV Cache | `m1` | S1 |
+| 3 | Inference Engine with API Server Latency | `m2` | S2 |
+| 4 | Inference Engine with Static Batching, KV Cache | `m3` | S3 |
+| 5 | Inference Engine with Continuous Batching, KV Cache | `m4` | S4 |
+| 6 | Comparison: Static Batching vs Continuous Batching | `m3`, `m4` | S4 |
+| 7 | Inference Engine with Continuous Batching, KV Cache, PagedKV Cache | `m5` | S5 |
+| 8 | Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache | `m6` | S6 |
+| 9 | Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache, Flash Attention (FlashInfer) | `m6` with `--attention-backend flashinfer` | S5 part C |
+
+Step 9's kernel is FlashInfer. PyTorch's standard attention can already pick a FlashAttention kernel in steps 1–5, so what is new
+in step 9 is a fast kernel that reads the paged cache in place.
+
+The studies come in three parts, matching the phases above: **1. single node, single GPU** (these nine steps), **2. single node,
+multiple GPUs** (Phase 2), **3. multiple nodes, multiple GPUs** (Phase 3). Parts 2 and 3 are not built yet.
 
 ## Layout
 

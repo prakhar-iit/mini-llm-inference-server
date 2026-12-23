@@ -1,4 +1,6 @@
-# S0 — Cost of no cache
+# S0 — Step 1: Naive Inference Engine
+
+Question: Cost of no cache.
 
 **Milestone:** M0 · **Compared against:** none (first milestone) · **Date:**
 

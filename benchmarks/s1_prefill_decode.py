@@ -211,7 +211,7 @@ def main() -> None:
     for ax in (axes[0], axes[2]):  # label the measured prompt lengths, not matplotlib's crowded log ticks
         ax.set_xticks([r["tokens"] for r in pre], [str(r["tokens"]) for r in pre])
         ax.set_xticks([], minor=True)
-    fig.suptitle(f"Study S1: reading vs generating, with a KV cache ({args.model_dir.name} on {info.name})")
+    fig.suptitle(f"Inference Engine with KV Cache: prefill vs decode ({args.model_dir.name} on {info.name})")
     finish(fig, out_dir / f"s1_{tag}.png")
 
 

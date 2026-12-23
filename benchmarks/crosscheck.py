@@ -15,6 +15,7 @@ import statistics
 from pathlib import Path
 
 from gpu_use import read
+from names import NUMBER
 
 
 def line(points: dict[float, float]):
@@ -46,31 +47,31 @@ def checks(res: Path, tag: str, tolerance: float = 0.05) -> list[dict]:
     n = len(reqs)
     lens = [(len(r["prompt"]), r["output"]) for r in reqs]
     mean = statistics.fmean
-    add("M0 time per token at the same text length", "M0–M6 test", lad["m0"]["tpot_mean_ms"], "S0",
+    add("Naive engine: time per token at the same text length", "all-steps test", lad["m0"]["tpot_mean_ms"], "step 1 study",
         mean(mean(s0(p + i) for i in range(1, o)) for p, o in lens), "ms")
-    add("M0 time to read a prompt", "M0–M6 test", lad["m0"]["prefill_s"] / n * 1e3, "S0", mean(s0(p) for p, _ in lens), "ms")
-    add("M1 time per token at the same text length", "M0–M6 test", lad["m1"]["tpot_mean_ms"], "S1",
+    add("Naive engine: time to read a prompt", "all-steps test", lad["m0"]["prefill_s"] / n * 1e3, "step 1 study", mean(s0(p) for p, _ in lens), "ms")
+    add("KV Cache engine: time per token at the same text length", "all-steps test", lad["m1"]["tpot_mean_ms"], "step 2 study",
         mean(mean(itl(p + i) for i in range(1, o)) for p, o in lens), "ms")
-    add("M1 time to read a prompt", "M0–M6 test", lad["m1"]["prefill_s"] / n * 1e3, "S1", mean(ttft(p) for p, _ in lens), "ms")
-    add("One request at a time: M2 against M1", "M2 throughput", lad["m2"]["tok_s"], "M1 throughput", lad["m1"]["tok_s"], "tokens/s")
+    add("KV Cache engine: time to read a prompt", "all-steps test", lad["m1"]["prefill_s"] / n * 1e3, "step 2 study", mean(ttft(p) for p, _ in lens), "ms")
+    add("One request at a time: step 3 against step 2", "step 3 throughput", lad["m2"]["tok_s"], "step 2 throughput", lad["m1"]["tok_s"], "tokens/s")
     for e, r in lad.items():
-        add(f"{e}: prefill + decode fill the run", "prefill + decode", r["prefill_s"] + r["decode_s"], "run time", r["wall_s"], "s")
+        add(f"Step {NUMBER[e]}: prefill + decode fill the run", "prefill + decode", r["prefill_s"] + r["decode_s"], "run time", r["wall_s"], "s")
 
     q = {r["key"]: r["value"] for r in read(f("s2")) if r["part"] == "queueing"}
     load = min(k.split(":")[0] for k in q)
-    add("Prefill of a 128-token prompt", "S2", q[f"{load}:prefill_ms"], "S1", ttft(128), "ms")
-    add("One decode step at 128 tokens", "S2", q[f"{load}:decode_ms"] / 7, "S1", itl(128), "ms")
+    add("Prefill of a 128-token prompt", "step 3 study", q[f"{load}:prefill_ms"], "step 2 study", ttft(128), "ms")
+    add("One decode step at 128 tokens", "step 3 study", q[f"{load}:decode_ms"] / 7, "step 2 study", itl(128), "ms")
     one = read(f("s3"))[0]
-    add("One decode step, one request", "S3", one["step_ms"], "S1", itl(128), "ms")
+    add("One decode step, one request", "step 4 study", one["step_ms"], "step 2 study", itl(128), "ms")
 
     mem, pr = read(f("s5", "_memory")), read(f("s5", "_pressure"))
-    add("Paged engine, the same test run twice", "S5 part A", mem[1]["output_tok_s"], "S5 part B", pr[0]["output_tok_s"], "tokens/s")
+    add("Paged engine, the same test run twice", "first run", mem[1]["output_tok_s"], "second run", pr[0]["output_tok_s"], "tokens/s")
     for name, r in [("full memory", mem[1])] + [(f"{r['fraction'] * 100:.3g}% memory", r) for r in pr[1:]]:
         if r["preemptions"]:  # a restarted request must read its whole prompt and at least one output token again
-            add(f"S5, {name}: restarted requests read everything again", "tokens read again", r["recomputed_tokens"],
+            add(f"Step 7, {name}: restarted requests read everything again", "tokens read again", r["recomputed_tokens"],
                 "least possible", r["preemptions"] * 101, "tokens", at_least=True)
     none = read(f("s6", "_fraction"))[0]
-    add("Prefix cache with nothing shared", "S6, cache on", none["ttft_on_ms"], "S6, cache off", none["ttft_off_ms"], "ms")
+    add("Prefix cache with nothing shared", "cache on", none["ttft_on_ms"], "cache off", none["ttft_off_ms"], "ms")
     return out
 
 
@@ -82,7 +83,7 @@ def main() -> None:
     args = p.parse_args()
     rows = checks(args.results, args.tag, args.tolerance)
     for r in rows:
-        print(f"{r['agree']:<4}{r['check']:<56}{r['first']:<18}{r['first_value']:10.2f}  {r['second']:<16}{r['second_value']:10.2f} "
+        print(f"{r['agree']:<4}{r['check']:<60}{r['first']:<20}{r['first_value']:10.2f}  {r['second']:<16}{r['second_value']:10.2f} "
               f"{r['unit']:<9}{r['gap']:+7.1%}")
     with open(args.results / f"crosscheck_{args.tag}.csv", "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))

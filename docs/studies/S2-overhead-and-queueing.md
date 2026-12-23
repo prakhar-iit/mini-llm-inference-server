@@ -1,4 +1,6 @@
-# S2 — Server overhead and queueing
+# S2 — Step 3: Inference Engine with API Server Latency
+
+Question: Server overhead and queueing.
 
 **Milestone:** M2 · **Compared against:** git tag `m1` (S1, in-process engine) · **Date:**
 

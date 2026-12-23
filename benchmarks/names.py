@@ -1,9 +1,21 @@
-"""The names of the milestones and studies, used by every chart and report."""
+"""The names of the nine steps, used by every chart and report. Code and files keep the short codes: git tags m0 to m6 for the
+engines, S0 to S6 for the study scripts and notes."""
 
-ENGINES = {"m0": "No Cache", "m1": "KV Cache", "m2": "Web Server", "m3": "Static Batching", "m4": "Continuous Batching",
-           "m5": "Paged Memory", "m6": "Prefix Cache", "m6fi": "FlashInfer Kernel"}
-STUDIES = {"S0": "Cost of No Cache", "S1": "Prefill vs Decode", "S2": "Server Overhead and Queueing", "S3": "Batch Size",
-           "S4": "Mixed Traffic", "S5": "Memory Pressure", "S6": "Shared Prompts"}
+# engine code: (step number, full name, short name for chart axes)
+_STEPS = {
+    "m0": (1, "Naive Inference Engine", "Naive"),
+    "m1": (2, "Inference Engine with KV Cache", "KV Cache"),
+    "m2": (3, "Inference Engine with API Server Latency", "API Server"),
+    "m3": (4, "Inference Engine with Static Batching, KV Cache", "Static Batching"),
+    "m4": (5, "Inference Engine with Continuous Batching, KV Cache", "Continuous Batching"),
+    "m5": (7, "Inference Engine with Continuous Batching, KV Cache, PagedKV Cache", "PagedKV Cache"),
+    "m6": (8, "Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache", "Prefix Cache"),
+    "m6fi": (9, "Inference Engine with Continuous Batching, KV Cache, PagedKV Cache, Prefix Cache, Flash Attention (FlashInfer)", "Flash Attention"),
+}
+NUMBER = {e: s[0] for e, s in _STEPS.items()}
+ENGINES = {e: s[1] for e, s in _STEPS.items()}
+SHORT = {e: s[2] for e, s in _STEPS.items()}
+COMPARISON = (6, "Comparison: Static Batching vs Continuous Batching", "Static vs Continuous")
 
 # What each engine adds, for readers who don't know the project. Every engine keeps what the ones before it added.
 MEANS = {
@@ -11,8 +23,13 @@ MEANS = {
     "m1": "Stores the attention keys and values (KV) of earlier text, so each new token only processes itself.",
     "m2": "Puts the engine behind an OpenAI-compatible web server with a request queue. Still one request at a time.",
     "m3": "Runs several requests together as one fixed batch. The next batch starts when the longest answer ends.",
-    "m4": "Lets a waiting request join as soon as another one finishes. Also called in-flight or iteration-level batching.",
+    "m4": "Lets a waiting request join as soon as another one finishes. Replaces static batching. Also called in-flight or iteration-level batching.",
     "m5": "Gives out KV memory in small pages as text grows, instead of reserving the maximum per request. The idea behind vLLM's PagedAttention.",
     "m6": "Keeps the KV of prompt beginnings that repeat, so shared text is read once. Also called prompt caching.",
-    "m6fi": "The same M6 engine with FlashInfer, a faster library for the attention step, in place of our simple PyTorch version.",
+    "m6fi": "Swaps our simple PyTorch attention for FlashInfer, a fast library that reads the pages in place.",
 }
+
+
+def axis(engine: str) -> str:
+    """Two lines for a chart axis: step number, then what the step adds."""
+    return f"Step {NUMBER[engine]}\n{SHORT[engine]}"
