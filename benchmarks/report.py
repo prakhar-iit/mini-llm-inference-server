@@ -77,8 +77,8 @@ def pcts(label, x, groups: dict, key, unit, m=1.0, log=False, **kw) -> dict:
     n = min(s["n"] for s in stats if s)
     log = log and max(s["p99"] for s in stats if s) > 100 * min(s["p50"] for s in stats if s and s["p50"] > 0)
     return view(label, x, list(groups), [(n_, [s and s[k] for s in stats]) for n_, k in (("median (p50)", "p50"), ("p95", "p95"), ("p99", "p99"))],
-                unit, log=log, colors=[3, 4, 5], note=f"95% (p95) or 99% (p99) of requests were at least this fast. With {n} requests, p99 rests on the slowest "
-                + ("one" if n < 200 else f"{n // 100}") + "." + (" Log scale: each gridline is 10 times the one below." if log else ""), **kw)
+                unit, log=log, colors=[3, 4, 5], note=f"95% (p95) or 99% (p99) of requests were at least this fast. With {n} requests, only "
+                + ("one is" if n < 200 else f"{n // 100} are") + " slower than p99, so it varies a lot from run to run." + (" Log scale: each gridline is 10 times the one below." if log else ""), **kw)
 
 
 def repeats(path: Path, x: str, title: str, caption: str, names, phases: dict) -> list[dict]:
