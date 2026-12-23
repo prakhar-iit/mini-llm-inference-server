@@ -83,6 +83,8 @@ def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int) -> dic
         "preemptions": sum(r.num_preempted for r in log),
         "recomputed_tokens": sum(r.prefill_tokens for r in log) - prompt_tokens,
         "ttft_p50_s": pct(list(first.values()), 50) / 1e9, "ttft_p99_s": pct(list(first.values()), 99) / 1e9,
+        "prefill_s": sum(r.duration_ns for r in log if r.prefill_tokens) / 1e9,
+        "decode_s": sum(r.duration_ns for r in decode) / 1e9,
         "itl_p50_ms": pct(itl, 50) * 1e3, "itl_p99_ms": pct(itl, 99) * 1e3, "itl_max_ms": max(itl) * 1e3,
     }
 
@@ -176,6 +178,7 @@ def main() -> None:
             rows.append(r)
             print(f"  {mode:<22} running mean {r['mean_running']:6.1f} max {r['max_running']:4d}  "
                   f"{r['output_tok_s']:8.1f} tok/s  preemptions {r['preemptions']}"
+                  + f"  prefill {r['prefill_s']:.1f} s  decode {r['decode_s']:.1f} s"
                   + (f"  block fill {r['block_fill']:.1%}" if r["block_fill"] else ""))
         print(f"  paged / contiguous throughput: {rows[1]['output_tok_s'] / rows[0]['output_tok_s']:.2f}×")
         write_csv(RESULTS / f"s5_{tag}_memory.csv", rows)
@@ -191,7 +194,7 @@ def main() -> None:
             print(f"  pool {frac:6.3f} ({n:6d} blocks)  running mean {r['mean_running']:6.1f}  "
                   f"preemptions {r['preemptions']:5d}  recomputed {r['recomputed_tokens']:7d} tok  "
                   f"{r['output_tok_s']:8.1f} tok/s  TTFT p99 {r['ttft_p99_s']:7.2f} s  ITL p99 {r['itl_p99_ms']:7.1f} "
-                  f"max {r['itl_max_ms']:7.1f} ms")
+                  f"max {r['itl_max_ms']:7.1f} ms  prefill {r['prefill_s']:.1f} s  decode {r['decode_s']:.1f} s")
         write_csv(RESULTS / f"s5_{tag}_pressure.csv", pressure)
 
     kernels = []
@@ -236,7 +239,13 @@ def main() -> None:
     except ImportError:
         return
     if pressure:
-        fig, (a, b, c) = plt.subplots(1, 3, figsize=(16, 4.2))
+        fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
+        names = [f"{r['fraction']:g}" for r in pressure]
+        d.bar(names, [r["decode_s"] for r in pressure], label="decode")
+        d.bar(names, [r["prefill_s"] for r in pressure], bottom=[r["decode_s"] for r in pressure],
+              label="prefill (recomputation included)")
+        d.set(xlabel="pool size", ylabel="engine time (s)", title="Prefill vs decode")
+        d.legend()
         fr = [r["fraction"] for r in pressure]
         a.plot(fr, [r["output_tok_s"] for r in pressure], marker="o")
         a.set(xscale="log", xlabel="pool size (share of part A's)", ylabel="output tok/s", title="Throughput")

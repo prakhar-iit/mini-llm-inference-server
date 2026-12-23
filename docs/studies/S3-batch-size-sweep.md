@@ -8,7 +8,8 @@
 - Workload:
   - Part A: B = 1 → 64 requests of workload-B shape (100-token prompt) decoding together, equal lengths.
   - Part B: 128 requests, output lengths uniform 16–512, all queued at once, static batches of 16.
-- Command(s): `python benchmarks/s3_batch_sweep.py --model-dir models/Llama-3.1-8B --gpu h100`
+- Command(s): from a worktree at tag `m3` (static batching; `main` batches continuously):
+  `PYTHONPATH=../minillm-m3/src python benchmarks/s3_batch_sweep.py --model-dir models/Llama-3.1-8B --gpu h100`
 - Correctness: G1a (fp32 exact) and G1b (bf16 within 2× HF's own batch noise) pass before measuring.
 
 ## Prediction (written before running)

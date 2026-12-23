@@ -8,6 +8,10 @@ rho = rate × S. The M2 engine serves one request at a time, so it is a single-s
 service time (M/D/1): mean wait W = rho·S / (2(1 − rho)), unbounded as rho → 1. Measured wait is plotted against
 that prediction.
 
+The server must be M2's (tag m2): later engines run several requests at once, which is not an M/D/1 queue.
+
+    git worktree add ../minillm-m2 m2
+    PYTHONPATH=../minillm-m2/src python -m minillm.server --model-dir models/Llama-3.1-8B
     python benchmarks/s2_overhead_queueing.py --base-url http://127.0.0.1:8000 --vocab-size 128256
     python benchmarks/s2_overhead_queueing.py --base-url ... --vocab-size 128256 --per-rate 30 --warmup 0 \\
         --output-len 8 --rhos 0.3,0.6,0.9  # quick smoke run
@@ -23,7 +27,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from client import SLOS, RequestRecord, _http, run_requests, send_request, summarize  # noqa: E402
+from client import SLOS, RequestRecord, _http, run_requests, send_request, summarize, stage_ms  # noqa: E402
 from workloads import TokenSource, random_requests  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -92,10 +96,12 @@ def main() -> None:
         rows.append({"rho": rho, "rate": rate, "mean_wait_ms": wait * 1e3,
                      "mdl_predicted_wait_ms": None if predicted is None else predicted * 1e3,
                      "ttft_p50_ms": summ["ttft_ms"]["p50"], "ttft_p99_ms": summ["ttft_ms"]["p99"],
-                     "throughput_req_s": summ["requests_s"], "goodput_req_s": summ["goodput_req_s"]})
+                     "throughput_req_s": summ["requests_s"], "goodput_req_s": summ["goodput_req_s"],
+                     **stage_ms(measured)})
         pred = "   (unbounded)" if predicted is None else f"  M/D/1 {predicted * 1e3:8.0f} ms"
         print(f"  rho={rho:4.2f} rate={rate:5.2f}/s  mean wait {wait * 1e3:8.0f} ms{pred}  "
-              f"TTFT p99 {summ['ttft_ms']['p99']:8.0f} ms  served {summ['requests_s']:.2f}/s")
+              f"TTFT p99 {summ['ttft_ms']['p99']:8.0f} ms  served {summ['requests_s']:.2f}/s  "
+              f"prefill {rows[-1]['prefill_ms']:.0f} ms  decode {rows[-1]['decode_ms']:.0f} ms")
 
     out = REPO / "results"
     out.mkdir(exist_ok=True)
@@ -116,7 +122,13 @@ def main() -> None:
         import matplotlib.pyplot as plt
     except ImportError:
         return
-    fig, (a, b, c) = plt.subplots(1, 3, figsize=(16, 4.2))
+    fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
+    base = [0.0] * len(rows)
+    for key in ("queue_ms", "prefill_ms", "decode_ms"):
+        d.bar([f"{r['rho']:g}" for r in rows], [r[key] for r in rows], bottom=base, label=key[:-3])
+        base = [x + r[key] for x, r in zip(base, rows)]
+    d.set(xlabel="utilization rho", ylabel="mean ms per request", title="Queue, prefill and decode")
+    d.legend()
     left = 0.0
     for label, ms in stages.items():
         a.barh([0], [ms], left=left, label=f"{label} ({ms:.2f} ms)")

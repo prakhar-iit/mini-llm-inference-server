@@ -8,8 +8,9 @@ prompt is prefilled, every running B request pauses for that whole prefill, so B
 Run once per engine against a running server (same model, hardware and flags), then compare:
 
     git worktree add ../minillm-m3 m3          # M3's code; PYTHONPATH wins over the editable install of this checkout
-    PYTHONPATH=../minillm-m3/src python -m minillm.server --model-dir models/Llama-3.1-8B --port 8001
-    python -m minillm.server --model-dir models/Llama-3.1-8B --port 8000
+    git worktree add ../minillm-m4 m4          # not main: its prefix cache would hit on S4's repeated prompts
+    PYTHONPATH=../minillm-m3/src python -m minillm.server --model-dir models/Llama-3.1-8B --max-batch-size 16 --port 8001
+    PYTHONPATH=../minillm-m4/src python -m minillm.server --model-dir models/Llama-3.1-8B --max-batch-size 16 --port 8000
     python benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8001 --tokenizer models/Llama-3.1-8B --tag m3
     python benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 --tokenizer models/Llama-3.1-8B --tag m4
     python benchmarks/s4_mixed_traffic.py --compare m3,m4
@@ -32,7 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from client import SLOS, RequestRecord, pct, run_requests  # noqa: E402
+from client import SLOS, RequestRecord, pct, run_requests, stage_ms  # noqa: E402
 from workloads import TokenSource, mix, random_requests, workload_a, workload_b  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -63,6 +64,7 @@ def stats(recs: list[RequestRecord], classes: list[str], warmup_s: float) -> dic
         row[f"{cls}_ttft_p50_ms"] = None if not ttft else pct(ttft, 50) * 1e3
         row[f"{cls}_ttft_p99_ms"] = None if not ttft else pct(ttft, 99) * 1e3
         row[f"{cls}_tpot_p99_ms"] = None if not tpot else pct(tpot, 99) * 1e3
+        row.update({f"{cls}_{k}": v for k, v in stage_ms(mine).items()})
     # B requests are the decode users; their pooled token gaps show the stall when an A prompt is prefilled.
     itl = [(y - x) / 1e9 for c, r in ok if c == "b" for x, y in zip(r.token_ns, r.token_ns[1:])]
     row["b_itl_p50_ms"] = None if not itl else pct(itl, 50) * 1e3
@@ -115,25 +117,56 @@ def compare(tags: list[str]) -> None:
         with open(RESULTS / f"s4_{tag}.csv") as fh:
             return [{k: (float(v) if v not in ("", None) else None) for k, v in r.items()} for r in csv.DictReader(fh)]
 
-    panels = [("goodput_req_s", "goodput (req/s meeting SLO)"), ("b_ttft_p99_ms", "B: p99 TTFT (ms)"),
-              ("a_ttft_p99_ms", "A: p99 TTFT (ms)"), ("b_itl_p99_ms", "B: p99 inter-token latency (ms)")]
-    fig, axes = plt.subplots(1, len(panels), figsize=(20, 4.2))
-    for tag in tags:
-        rows = load(tag)
-        for ax, (key, label) in zip(axes, panels):
+    panels = [("goodput_req_s", "goodput (req/s meeting SLO)", None),
+              ("a_ttft_p99_ms", "A (long prompts): p99 TTFT (ms)", SLOS["a"][0]),
+              ("b_ttft_p99_ms", "B (short prompts): p99 TTFT (ms)", SLOS["b"][0]),
+              ("b_itl_p99_ms", "B: p99 inter-token latency (ms)", None),
+              ("a_tpot_p99_ms", "A: p99 TPOT (ms)", SLOS["a"][1]),
+              ("b_tpot_p99_ms", "B: p99 TPOT (ms)", SLOS["b"][1])]
+    runs = {tag: load(tag) for tag in tags}
+    one_rate = all(len(rows) == 1 for rows in runs.values())  # a line needs several rates; one rate gets bars
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8))
+    for ax, (key, label, slo) in zip(axes.flat, panels):
+        print(f"  {label}: " + "   ".join(
+            f"{tag} " + ", ".join("-" if r.get(key) is None else f"{r[key]:.2f}@{r['rate']:g}/s" for r in rows)
+            for tag, rows in runs.items()))
+        for tag, rows in runs.items():
             pts = [(r["rate"], r[key]) for r in rows if r.get(key) is not None]
-            if pts:
+            if one_rate and pts:
+                ax.bar_label(ax.bar(tag.rsplit("-", 1)[-1], pts[0][1], width=0.5), fmt="%.2f" if slo is None else "%.0f")
+            elif pts:
                 ax.plot(*zip(*pts), marker="o", label=tag)
-            ax.set(xlabel="arrival rate (req/s)", ylabel=label)
-    for ax, (key, _) in zip(axes, panels):
-        if key.endswith("_ms"):
+        ax.set(ylabel=label, xlabel=f"at {next(iter(runs.values()))[0]['rate']:g} req/s" if one_rate
+               else "arrival rate (req/s)")
+        if slo is not None:
+            ax.axhline(slo * 1e3, color="gray", linestyle=":", label="SLO")
+        if not one_rate and key.endswith("_ms"):
             ax.set_yscale("log")
-        ax.legend()
-    axes[1].axhline(SLOS["b"][0] * 1e3, color="gray", linestyle=":")
-    axes[2].axhline(SLOS["a"][0] * 1e3, color="gray", linestyle=":")
-    axes[3].axhline(SLOS["b"][1] * 1e3, color="gray", linestyle=":")
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend()
     fig.tight_layout()
     out = RESULTS / f"s4_{'_vs_'.join(tags)}.png"
+    fig.savefig(out, dpi=120)
+    print(f"wrote {out}")
+
+    # Where a request's time goes: mean queue, prefill and decode per class, one bar per engine and rate.
+    if not all(r.get("a_queue_ms") is not None and r.get("b_queue_ms") is not None for rows in runs.values() for r in rows):
+        return  # results from before the breakdown was recorded
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
+    for ax, cls, title in zip(axes, ("a", "b"), ("A (long prompts)", "B (short prompts)")):
+        bars = [(f"{tag.rsplit('-', 1)[-1]}\n{r['rate']:g}/s", r) for tag, rows in runs.items() for r in rows]
+        base = [0.0] * len(bars)
+        for stage in ("queue", "prefill", "decode"):
+            vals = [r[f"{cls}_{stage}_ms"] for _, r in bars]
+            ax.bar([name for name, _ in bars], vals, bottom=base, width=0.6, label=stage)
+            base = [x + v for x, v in zip(base, vals)]
+        for name, r in bars:
+            print(f"  {title} {name.replace(chr(10), ' ')}: " + "  ".join(
+                f"{stage} {r[f'{cls}_{stage}_ms']:.0f} ms" for stage in ("queue", "prefill", "decode")))
+        ax.set(ylabel="mean ms per request", title=title)
+        ax.legend()
+    fig.tight_layout()
+    out = out.with_name(out.stem + "_stages.png")
     fig.savefig(out, dpi=120)
     print(f"wrote {out}")
 

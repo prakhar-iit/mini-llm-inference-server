@@ -103,7 +103,7 @@ def main() -> None:
     for length in (int(x) for x in args.lengths.split(",")):
         sec = time_forward(model, length, vocab, info.device, args.reps)
         step_rows.append((length, sec))
-        print(f"  L={length:>6}  step={sec * 1e3:9.2f} ms")
+        print(f"  L={length:>6}  TTFT = every step={sec * 1e3:9.2f} ms")
 
     cumulative = time_generation(model, args.gen_prompt, args.gen_tokens, vocab, info.device)
     print(f"  generated {args.gen_tokens} tokens in {cumulative[-1]:.2f} s")
@@ -125,7 +125,7 @@ def main() -> None:
         return
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4))
     a.plot([r[0] for r in step_rows], [r[1] * 1e3 for r in step_rows], marker="o")
-    a.set(xlabel="sequence length L (tokens)", ylabel="step time (ms)", title="Time per token vs length")
+    a.set(xlabel="sequence length L (tokens)", ylabel="TTFT = time per token (ms)", title="No cache: every token costs a full TTFT")
     b.plot(range(1, len(cumulative) + 1), cumulative)
     b.set(xlabel="tokens generated", ylabel="cumulative time (s)", title="Total generation time")
     fig.suptitle(f"S0 no KV cache — {name}, {info.name}")

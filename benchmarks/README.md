@@ -22,6 +22,8 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `workloads.py` | Builds requests as token ids: `random`, A (arXiv), B (UltraChat), C (agent sessions; JSONL save/load) |
 | `client.py` | Open-loop client for any OpenAI-compatible server: gamma arrivals, per-token timestamps, sessions, SLO summary |
 | `s0_no_cache.py` … `s6_shared_prefixes.py` | Study scripts (S0–S6); each docstring has the full and the smoke command (g6.xlarge) |
+| `ladder.py` | The same requests through every engine, `m0` to `m6` (each from its tag), plus FlashInfer: what each milestone adds on one workload |
+| `report.py`, `report_template.html` | One interactive HTML report from a run's result files, with the written findings from a JSON file |
 | `g2_quality.py` | G2 quality gate (perplexity + GSM8K) with baseline save/check |
 
 ```bash
@@ -31,6 +33,9 @@ python benchmarks/client.py --base-url http://127.0.0.1:8000 --workload b --toke
 ```
 
 ## Standard sweeps
+
+S2, S3 and S4 measure an earlier milestone's engine, so they run it from a git worktree at its tag (`m2`, `m3`, `m4`);
+the commands are in each docstring.
 
 Vary one thing, hold the rest: prompt length (128 → 16K), output length (1 → 2,000), batch/concurrency
 (1 → 64), Poisson arrival rate (up to the latency knee), KV memory budget, shared-prefix fraction (0 → 90%).

@@ -9,7 +9,8 @@
   Poisson arrivals at rising rates up to 2–3× M4's knee, ≥ 1,000 requests per rate, 30 s warm-up excluded.
 - Both servers: `--max-batch-size 16`, same `--max-model-len`; M4 also `--max-num-batched-tokens 8192`,
   `--max-waiting 64`.
-- Command(s): M3 from a worktree at tag `m3` on port 8001, M4 on port 8000, then
+- Command(s): M3 from a worktree at tag `m3` on port 8001, M4 from a worktree at tag `m4` on port
+  8000 (not `main`: its prefix cache would hit on repeated prompts), then
   `python benchmarks/s4_mixed_traffic.py --base-url ... --tokenizer models/Llama-3.1-8B --tag m3|m4` and
   `--compare m3,m4` (full commands in the script's docstring).
 - Correctness: G1a for M4 (`tests/test_continuous_batching.py`, fp32 exact under joins, leaves and slot reuse) and

@@ -63,6 +63,15 @@ class RequestRecord:
         return (self.token_ns[-1] - self.first_token_ns) / 1e9 / (self.output_tokens - 1)
 
 
+def stage_ms(records) -> dict[str, float]:
+    """Mean ms a request spends queued, in prefill and in decode, from the server's timelines (decision 6). In a
+    batching engine "decode" is first token -> finished, so it includes stalls while other prompts are prefilled."""
+    tls = [r.timeline for r in records if r.timeline and "first_token" in r.timeline and "finished" in r.timeline]
+    pairs = {"queue_ms": ("queued", "scheduled"), "prefill_ms": ("scheduled", "first_token"),
+             "decode_ms": ("first_token", "finished")}
+    return {k: sum(t[b] - t[a] for t in tls) / len(tls) / 1e6 for k, (a, b) in pairs.items()} if tls else {}
+
+
 def arrival_offsets(n: int, rate: float, cv: float, rng: random.Random) -> list[float]:
     """Send times (seconds from start) with mean gap 1/rate and coefficient of variation cv (gamma gaps)."""
     if math.isinf(rate):

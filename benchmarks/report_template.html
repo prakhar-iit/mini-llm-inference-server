@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>__TITLE__</title>
+<meta name="claude:search" content="Interactive report on an LLM inference server built one optimization at a time: studies S0 to S6 and the same requests run through every engine, M0 to M6. Each study lists its questions, what worked, what did not, findings, switchable charts with tables, metrics and practical learnings. A benchmark report or performance study.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#191919);--alt:light-dark(#eaf2f3,#122326);--ink:light-dark(#191919,#efefef);--dim:light-dark(#5c5c5c,#a6a6a6);--rule:light-dark(#e0e0e0,#363636);--deep:light-dark(#0b5d63,#7cc7cc);
+--c0:light-dark(#257de0,#338ced);--c1:light-dark(#f47230,#e76624);--c2:light-dark(#00b894,#00a888);--good:light-dark(#006c10,#53c556);--bad:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Libre Franklin",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.band>*{max-width:1240px;margin-inline:auto}.alt{background:var(--alt)}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.06;font-weight:800;margin:0 auto 14px;text-wrap:balance}
+h2{font-size:clamp(25px,3vw,34px);line-height:1.12;font-weight:800;margin:0 auto 6px;text-wrap:balance}
+h3{font-size:17px;margin:0 0 8px}p{margin:0 0 12px;max-width:70ch}.dim{color:var(--dim)}h1+p,h2+p{margin-inline:auto}
+nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--rule);display:flex;gap:4px;overflow-x:auto;padding:6px max(5vw,16px)}
+nav a{flex:none;color:var(--ink);text-decoration:none;padding:10px 12px;border-radius:6px;font-weight:600;font-size:14px}nav a:hover{background:var(--alt)}
+.note{border:1px solid var(--rule);border-radius:8px;padding:12px 16px;font-size:15px;margin-bottom:22px}
+.g2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:24px 40px;margin-block:22px}
+ul,ol{margin:0;padding-left:1.2em}li{margin-bottom:7px;max-width:68ch}.ok h3{color:var(--good)}.no h3{color:var(--bad)}
+figure{margin:22px auto 0;border:1px solid var(--rule);border-radius:10px;padding:16px;background:var(--bg)}figcaption{font-weight:600;margin-bottom:8px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}button{font:600 14px "Libre Franklin",system-ui,sans-serif;min-height:44px;padding:0 14px;border:1px solid var(--rule);border-radius:7px;background:none;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{background:var(--deep);color:var(--bg);border-color:var(--deep)}button:focus-visible,a:focus-visible{outline:3px solid var(--c0);outline-offset:2px}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;color:var(--dim)}.key i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px}
+svg{display:block;width:100%;height:320px;overflow:visible}svg text{font:13px "Libre Franklin",system-ui,sans-serif;fill:var(--dim)}svg .v{fill:var(--ink);font-weight:600}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:8px 10px;border-bottom:1px solid var(--rule)}th{color:var(--dim);font-weight:600}th:first-child,td:first-child{text-align:left}td.gain{font-weight:600}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;line-height:1.4;padding:8px 10px;border-radius:6px;max-width:260px;display:none;z-index:9}
+@media(max-width:600px){table{font-size:13px}th,td{padding:7px 6px}}
+</style></head><body>
+<nav id="nav" aria-label="Sections"></nav><main id="main"></main><div id="tip" role="status"></div>
+<script id="data" type="application/json">__DATA__</script>
+<script>{
+const D=JSON.parse(document.getElementById('data').textContent),main=document.getElementById('main'),tip=document.getElementById('tip');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const num=v=>v==null?'–':Math.abs(v)>=1000?Math.round(v).toLocaleString('en-US'):Math.abs(v)>=100?v.toFixed(0):Math.abs(v)>=10?v.toFixed(1).replace(/\.0$/,''):String(+v.toFixed(2));
+const list=(a,t='ul')=>`<${t}>${a.map(x=>`<li>${esc(x)}</li>`).join('')}</${t}>`;
+const table=t=>`<div class="scroll"><table><thead><tr>${t.head.map(h=>`<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${t.rows.map(r=>`<tr>${r.map((c,i)=>`<td${t.gain&&i==r.length-1?' class="gain"':''}>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+const figs=[];
+const fig=c=>{const k=figs.push(c)-1;return `<figure><figcaption>${esc(c.title)}</figcaption><div class="tabs" data-f="${k}">${c.views.length>1?c.views.map((v,i)=>`<button type="button" id="f${k}v${i}" data-v="${i}" aria-pressed="${i==0}">${esc(v.label)}</button>`).join(''):''}<button type="button" id="f${k}t" data-t="1" aria-pressed="false">Show table</button></div><div class="key" id="k${k}"></div><div id="c${k}"></div><p class="dim" id="n${k}" style="margin:10px 0 0;font-size:14px"></p></figure>`};
+const sec=(s,i)=>`<section class="band${i%2?' alt':''}" id="${s.id}"><h2>${esc(s.title)}</h2><p class="dim">${esc(s.setup)}</p>
+<div><h3 style="margin-top:20px">Questions</h3>${list(s.questions,'ol')}</div>
+<div class="g2"><div class="ok"><h3>What worked</h3>${list(s.worked)}</div><div class="no"><h3>What didn’t work</h3>${list(s.didnt)}</div></div>
+<div><h3>Key findings</h3>${list(s.findings)}</div>${s.charts.map(fig).join('')}
+<div style="margin-top:26px"><h3>Metrics and performance gain</h3>${table(s.metrics)}</div>
+<div style="margin-top:26px"><h3>Practical learnings</h3>${list(s.learnings)}</div></section>`;
+document.getElementById('nav').innerHTML=[['top','Overview'],...D.studies.map(s=>[s.id,s.nav]),['next','Next steps']].map(([h,t])=>`<a href="#${h}">${esc(t)}</a>`).join('');
+main.innerHTML=`<section class="band" id="top"><h1>${esc(D.headline)}</h1><p>${esc(D.intro)}</p><div class="note" style="max-width:1240px">${esc(D.caveat)}</div>${D.hero?fig(D.hero):''}<div style="margin-top:26px"><h3>What each optimization added</h3>${table(D.gains)}</div></section>${D.studies.map((s,i)=>sec(s,i+1)).join('')}<section class="band" id="next"><h2>Next steps</h2>${list(D.next)}</section>`;
+const col=i=>`var(--c${i%3})`,show=(e,h)=>{tip.innerHTML=h;tip.style.display='block';const r=tip.getBoundingClientRect();tip.style.left=Math.max(8,Math.min(innerWidth-r.width-8,e.clientX+14))+'px';tip.style.top=Math.max(8,e.clientY-r.height-14)+'px'};
+const ticks=(m,log,lo)=>{if(log){const a=[];for(let p=Math.floor(Math.log10(lo));p<=Math.ceil(Math.log10(m));p++)a.push(10**p);return a}const s=10**Math.floor(Math.log10(m/4)),k=[1,2,5,10].find(k=>m/(s*k)<=5)*s,a=[];for(let v=0;v<m+k*.999;v+=k)a.push(v);return a};
+const draw=k=>{const f=figs[k],v=f.views[f.cur||0],box=document.getElementById('c'+k);document.getElementById('n'+k).textContent=v.note||'';
+ document.getElementById('k'+k).innerHTML=v.series.length>1?v.series.map((s,i)=>`<span><i style="background:${col(i)}"></i>${esc(s.name)}</span>`).join(''):'';
+ if(f.tab){box.innerHTML=table({head:[v.x,...v.series.map(s=>`${s.name} (${v.unit})`)],rows:v.labels.map((l,i)=>[l.replace(/\n/g,' '),...v.series.map(s=>num(s.values[i]))])});return}
+ const W=box.clientWidth,H=320,L=58,R=12,T=26,B=v.labels.some(l=>l.includes('\n'))?56:46,n=v.labels.length,all=v.type=='stack'?v.labels.map((_,i)=>v.series.reduce((a,s)=>a+(s.values[i]||0),0)):v.series.flatMap(s=>s.values).filter(x=>x!=null);
+ if(v.ref)all.push(v.ref.value);const log=!!v.log,pos=all.filter(x=>x>0),tk=ticks(Math.max(...all),log,Math.min(...pos)),lo=log?tk[0]:0,hi=tk[tk.length-1];
+ const y=a=>{const t=log?(Math.log10(Math.max(a,lo))-Math.log10(lo))/(Math.log10(hi)-Math.log10(lo)):a/hi;return H-B-t*(H-B-T)},bw=(W-L-R)/n,cx=i=>L+bw*(i+.5);
+ let o=tk.map(t=>`<line x1="${L}" x2="${W-R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--rule)"/><text x="${L-8}" y="${y(t)+4}" text-anchor="end">${num(t)}</text>`).join('')+`<text x="0" y="12">${esc(v.unit)}${log?' (log scale)':''}</text><text x="${(L+W-R)/2}" y="${H-3}" text-anchor="middle">${esc(v.x)}</text>`;
+ const small=bw<74;v.labels.forEach((l,i)=>{const p=l.split('\n');o+=`<text x="${cx(i)}" y="${H-B+17}" text-anchor="middle">${esc(p[0])}</text>`;if(p[1]&&!small)o+=`<text x="${cx(i)}" y="${H-B+32}" text-anchor="middle" style="font-size:11px">${esc(p[1])}</text>`});
+ if(v.type=='line')v.series.forEach((s,j)=>{const p=s.values.map((a,i)=>a==null?null:[cx(i),y(a)]).filter(Boolean);o+=`<polyline points="${p.map(q=>q.join()).join(' ')}" fill="none" stroke="${col(j)}" stroke-width="2" stroke-linejoin="round"/>`+p.map(q=>`<circle cx="${q[0]}" cy="${q[1]}" r="5" fill="${col(j)}" stroke="var(--bg)" stroke-width="2"/>`).join('');const e=p[p.length-1];if(e)o+=`<text class="v" x="${e[0]}" y="${e[1]-11}" text-anchor="middle">${num(s.values.filter(a=>a!=null).pop())}</text>`});
+ else if(v.type=='stack')v.labels.forEach((_,i)=>{let b=0;const w=Math.min(40,bw*.6);v.series.forEach((s,j)=>{const a=s.values[i]||0,y1=y(b),y2=y(b+a);b+=a;if(y1-y2>.5)o+=`<rect x="${cx(i)-w/2}" y="${y2}" width="${w}" height="${Math.max(.5,y1-y2-(j?2:0))}" fill="${col(j)}"/>`});o+=`<text class="v" x="${cx(i)}" y="${y(b)-7}" text-anchor="middle">${num(b)}</text>`});
+ else v.labels.forEach((_,i)=>{const m=v.series.length,w=Math.min(34,bw*.72/m);v.series.forEach((s,j)=>{const a=s.values[i];if(a==null)return;const x=cx(i)+(j-m/2)*(w+2)+1,yy=y(a);o+=`<path d="M${x},${H-B}V${Math.min(H-B,yy+4)}q0,-4 4,-4h${w-8}q4,0 4,4V${H-B}z" fill="${col(j)}"/>`;if(w>24||m==1)o+=`<text class="v" x="${x+w/2}" y="${yy-7}" text-anchor="middle">${num(a)}</text>`})});
+ if(v.ref)o+=`<line x1="${L}" x2="${W-R}" y1="${y(v.ref.value)}" y2="${y(v.ref.value)}" stroke="var(--dim)" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${W-R}" y="${y(v.ref.value)-6}" text-anchor="end">${esc(v.ref.name)} ${num(v.ref.value)}</text>`;
+ o+=v.labels.map((_,i)=>`<rect data-i="${i}" x="${L+bw*i}" y="${T}" width="${bw}" height="${H-B-T}" fill="transparent"/>`).join('');
+ box.innerHTML=`<svg role="img" aria-label="${esc(f.title+': '+v.label)}">${o}</svg>`;
+ box.firstChild.onpointermove=e=>{const i=e.target.dataset?.i;if(i==null){tip.style.display='none';return}show(e,`<b>${esc(v.labels[i].replace(/\n/g,' '))}</b>${v.series.map(s=>`<br>${esc(s.name)}: ${num(s.values[i])} ${esc(v.unit)}`).join('')}`)};box.firstChild.onpointerleave=()=>tip.style.display='none'};
+main.addEventListener('click',e=>{const b=e.target.closest('.tabs button');if(!b)return;const k=+b.parentNode.dataset.f,f=figs[k];if(b.dataset.t){f.tab=!f.tab;b.setAttribute('aria-pressed',f.tab);b.textContent=f.tab?'Show chart':'Show table'}else{f.cur=+b.dataset.v;b.parentNode.querySelectorAll('[data-v]').forEach(x=>x.setAttribute('aria-pressed',x==b))}draw(k)});
+const ro=new ResizeObserver(es=>es.forEach(e=>{const k=+e.target.id.slice(1);if(figs[k].w!=e.contentRect.width){figs[k].w=e.contentRect.width;draw(k)}}));figs.forEach((_,k)=>ro.observe(document.getElementById('c'+k)));
+}</script></body></html>

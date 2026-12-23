@@ -36,8 +36,9 @@ REPO = Path(__file__).resolve().parent.parent
 RESULTS = REPO / "results"
 
 
-def one(core: EngineCore, rid: str, prompt: list[int], max_tokens: int) -> tuple[float, int, list[int]]:
-    """Run one request alone: (TTFT seconds from queueing, prompt tokens served from cache, output tokens)."""
+def one(core: EngineCore, rid: str, prompt: list[int], max_tokens: int) -> tuple[float, int, list[int], float]:
+    """Run one request alone: (TTFT seconds from queueing, prompt tokens served from cache, output tokens,
+    decode seconds)."""
     core.add_request(AddRequest(rid, prompt, max_tokens, ignore_eos=True))
     out_tokens, last = [], None
     while core.has_work():
@@ -45,7 +46,7 @@ def one(core: EngineCore, rid: str, prompt: list[int], max_tokens: int) -> tuple
             out_tokens += o.new_token_ids
             last = o
     tl = last.timeline
-    return (tl["first_token"] - tl["queued"]) / 1e9, last.num_cached_tokens, out_tokens
+    return (tl["first_token"] - tl["queued"]) / 1e9, last.num_cached_tokens, out_tokens, (tl["finished"] - tl["first_token"]) / 1e9
 
 
 def engine(model, args, caching: bool) -> EngineCore:
@@ -93,8 +94,9 @@ def main() -> None:
                 core = engine(model, args, caching)
                 runs = [one(core, f"a{i}", p, args.output_len) for i, p in enumerate(prompts)]
                 warm = runs[1:]  # the first request fills the cache
-                row[f"ttft_{mode}_ms"] = statistics.fmean(t for t, _, _ in warm) * 1e3
-                row[f"cached_{mode}"] = statistics.fmean(c for _, c, _ in warm)
+                row[f"ttft_{mode}_ms"] = statistics.fmean(r[0] for r in warm) * 1e3
+                row[f"cached_{mode}"] = statistics.fmean(r[1] for r in warm)
+                row[f"decode_{mode}_ms"] = statistics.fmean(r[3] for r in warm) * 1e3
                 if caching:
                     s = core.stats()
                     row["hit_rate"] = s.prefix_cache_hits / s.prefix_cache_queries
@@ -102,7 +104,8 @@ def main() -> None:
             rows_a.append(row)
             print(f"  shared {f:4.0%}  TTFT off {row['ttft_off_ms']:9.1f} ms  on {row['ttft_on_ms']:9.1f} ms  "
                   f"({row['speedup']:.2f}×; ideal ≈ {1 / max(1e-9, 1 - f):.2f}×)  cached {row['cached_on']:.0f} tok, "
-                  f"hit rate {row['hit_rate']:.1%}")
+                  f"hit rate {row['hit_rate']:.1%}  "
+                  f"decode off {row['decode_off_ms']:.0f} on {row['decode_on_ms']:.0f} ms")
         with open(RESULTS / f"s6_{tag}_fraction.csv", "w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=list(rows_a[0]))
             w.writeheader()
@@ -129,10 +132,10 @@ def main() -> None:
                         continue
                     turn = s.turns[k]
                     history[s.session_id] += turn.new_token_ids
-                    ttft, cached, out = one(core, f"{s.session_id}-{k}", history[s.session_id], turn.max_tokens)
+                    ttft, cached, out, dec = one(core, f"{s.session_id}-{k}", history[s.session_id], turn.max_tokens)
                     rows_b.append({"mode": mode, "session": s.session_id, "turn": k,
                                    "prompt_tokens": len(history[s.session_id]), "cached_tokens": cached,
-                                   "ttft_ms": ttft * 1e3})
+                                   "ttft_ms": ttft * 1e3, "decode_ms": dec * 1e3})
                     history[s.session_id] += out
                 k += 1
             mine = [r for r in rows_b if r["mode"] == mode]
@@ -140,7 +143,9 @@ def main() -> None:
             rate = st.prefix_cache_hits / st.prefix_cache_queries if caching and st.prefix_cache_queries else 0.0
             print(f"  caching {mode:<3}  TTFT mean {statistics.fmean(r['ttft_ms'] for r in mine):8.1f} ms  "
                   f"p99 {sorted(r['ttft_ms'] for r in mine)[int(0.99 * (len(mine) - 1))]:8.1f} ms  "
-                  f"prefilled {sum(r['prompt_tokens'] - r['cached_tokens'] for r in mine):8d} tok  hit rate {rate:.1%}")
+                  f"prefilled {sum(r['prompt_tokens'] - r['cached_tokens'] for r in mine):8d} tok  hit rate {rate:.1%}  "
+                  f"total prefill {sum(r['ttft_ms'] for r in mine) / 1e3:.1f} s  "
+                  f"decode {sum(r['decode_ms'] for r in mine) / 1e3:.1f} s")
         with open(RESULTS / f"s6_{tag}_agent.csv", "w", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=list(rows_b[0]))
             w.writeheader()
@@ -153,7 +158,7 @@ def main() -> None:
         import matplotlib.pyplot as plt
     except ImportError:
         return
-    fig, (a, b) = plt.subplots(1, 2, figsize=(12, 4.2))
+    fig, (a, b, c) = plt.subplots(1, 3, figsize=(17, 4.2))
     if rows_a:
         fr = [r["fraction"] for r in rows_a]
         a.plot(fr, [r["ttft_off_ms"] for r in rows_a], marker="o", label="caching off")
@@ -167,6 +172,11 @@ def main() -> None:
             b.scatter([r["prompt_tokens"] for r in mine], [r["ttft_ms"] for r in mine], s=8, label=f"caching {mode}")
         b.set(xlabel="turn prompt tokens (history)", ylabel="TTFT (ms)", title="Part B: workload C turns")
         b.legend()
+        tot = {k: [sum(r[k] for r in rows_b if r["mode"] == m) / 1e3 for m in ("off", "on")] for k in ("ttft_ms", "decode_ms")}
+        c.bar(["caching off", "caching on"], tot["ttft_ms"], width=0.5, label="prefill (TTFT)")
+        c.bar(["caching off", "caching on"], tot["decode_ms"], bottom=tot["ttft_ms"], width=0.5, label="decode")
+        c.set(ylabel="total time, all turns (s)", title="Part B: prefill vs decode")
+        c.legend()
     fig.tight_layout()
     fig.savefig(RESULTS / f"s6_{tag}.png", dpi=120)
     print(f"wrote {RESULTS / f's6_{tag}.png'}")

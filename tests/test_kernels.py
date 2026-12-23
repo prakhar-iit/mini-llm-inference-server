@@ -76,12 +76,13 @@ def test_kernel_on_a_decode_only_step(name):
 @pytest.mark.parametrize("name", KERNELS)
 def test_kernel_model_drift_within_g1b(name):
     """Llama-3.1-8B in bf16, teacher-forced: the same ragged steps (one batched prefill of ragged prompts, then
-    decode steps feeding fixed tokens) through the kernel and through the reference. G1b's check, with the
-    reference as its own noise baseline, so only G1b's floors apply."""
+    decode steps feeding fixed tokens) through the kernel and through the reference. G1b's check, with the noise
+    measured as decision 4 says: HF at batch 8 vs batch 1 on the same sequences. (Comparing the reference with
+    itself gives zero noise, and a limit no bf16 kernel can meet.)"""
     kernel(name)
     from conftest import real_model_dir
     from minillm.cache.paged import BLOCK_SIZE, PagedKVCache
-    from minillm.correctness import drift, g1b_check
+    from minillm.correctness import drift, g1b_check, teacher_forced_logits
     from minillm.model.loader import load_model
 
     model_dir = real_model_dir()
@@ -108,7 +109,24 @@ def test_kernel_model_drift_within_g1b(name):
         torch.cuda.empty_cache()
         return out
 
+    @torch.inference_mode()
+    def hf_noise():
+        from transformers import LlamaForCausalLM
+
+        hf = LlamaForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16).to("cuda").eval()
+
+        def forward(ids, mask):
+            if mask is None:
+                return hf(ids).logits
+            return hf(ids, attention_mask=mask, position_ids=(mask.cumsum(1) - 1).clamp_min(0)).logits
+
+        single, batched = (teacher_forced_logits(forward, seqs, prompt_lens, b, "cuda") for b in (1, len(seqs)))
+        del hf, forward
+        torch.cuda.empty_cache()
+        return drift(single, batched)
+
+    noise = hf_noise()
     ref = logits("torch_ref")
-    result = g1b_check(drift(ref, ref), drift(ref, logits(name)))
+    result = g1b_check(noise, drift(ref, logits(name)))
     print(f"\nG1b {name} vs torch_ref: {result}")
     assert result.passed, result

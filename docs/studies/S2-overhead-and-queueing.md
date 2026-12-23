@@ -10,7 +10,8 @@
   - Part 2 (queueing): 128 in / 32 out; service time S measured first; Poisson arrivals at
     rho = 0.2 … 1.2; ≥ 1,000 requests per point after a 30 s warm-up (decision 3).
 - Command(s):
-  `python -m minillm.server --model-dir models/Llama-3.1-8B --timeline-log results/s2_timeline.jsonl`
+  Server from a worktree at tag `m2` (one request at a time; later engines batch):
+  `PYTHONPATH=../minillm-m2/src python -m minillm.server --model-dir models/Llama-3.1-8B --timeline-log results/s2_timeline.jsonl`
   `python benchmarks/s2_overhead_queueing.py --base-url http://127.0.0.1:8000 --vocab-size 128256 --per-rate 1200`
 
 ## Prediction (written before running)

@@ -22,6 +22,21 @@ def assert_idle(core) -> None:
     core.check_blocks()
 
 
+@pytest.fixture(autouse=True)
+def release_gpu_memory(request):
+    """After a slow test, give its GPU memory back: PyTorch keeps a freed model's memory reserved, and the server
+    started by the API test is another process that needs it."""
+    yield
+    if request.node.get_closest_marker("slow"):
+        import gc
+
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     # A stub that still raises NotImplementedError("M0: ...") shows up as a skip naming the milestone,

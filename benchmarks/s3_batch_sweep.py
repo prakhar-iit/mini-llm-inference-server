@@ -10,6 +10,9 @@ Part B, mixed lengths: requests with output lengths from 16 to 512 tokens go thr
 computed. Reported: the fraction of computed rows that produced a kept token, and how long short requests
 wait for long ones.
 
+Runs on M3's engine (tag m3), because main's engine batches continuously; PYTHONPATH wins over the editable install:
+
+    git worktree add ../minillm-m3 m3; export PYTHONPATH=../minillm-m3/src
     python benchmarks/s3_batch_sweep.py --model-dir models/Llama-3.1-8B --gpu h100
     python benchmarks/s3_batch_sweep.py --model-dir models/Llama-3.1-8B --batches 1,2,4,8,16 --decode-steps 32 \\
         --mixed-requests 32  # smoke run
@@ -30,10 +33,15 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from s1_prefill_decode import GPUS, CostModel, sync  # noqa: E402
 
+import minillm.engine.core  # noqa: E402
 from minillm.device import select_device  # noqa: E402
 from minillm.engine.core import EngineCore  # noqa: E402
 from minillm.engine.protocol import AddRequest  # noqa: E402
-from minillm.cache.contiguous import KVCache  # noqa: E402
+
+try:
+    from minillm.cache.contiguous import KVCache  # noqa: E402
+except ModuleNotFoundError:  # before M5 the caches lived in model/kv_cache.py
+    from minillm.model.kv_cache import KVCache  # noqa: E402
 from minillm.model.loader import load_model  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -75,6 +83,9 @@ def main() -> None:
     ap.add_argument("--tag", default=None)
     args = ap.parse_args()
 
+    if hasattr(minillm.engine.core, "Scheduler"):  # M4 and later: continuous batching, so part B would measure no waste
+        sys.exit("S3 part B needs M3's static-batching engine: run with PYTHONPATH=../minillm-m3/src (a worktree at "
+                 "tag m3; see the docstring)")
     info = select_device(args.device)
     model = load_model(args.model_dir, info.device, info.dtype)
     cost = CostModel(model)
@@ -96,7 +107,7 @@ def main() -> None:
                "mfu": flops / step / peak_flops if peak_flops else None}
         rows.append(row)
         extra = f"  MBU {row['mbu']:5.1%}  MFU {row['mfu']:5.1%}" if peak_bw else ""
-        print(f"  B={b:>3}  step {step * 1e3:8.2f} ms  {b / step:9.1f} tok/s  "
+        print(f"  B={b:>3}  prefill {prefill * 1e3:8.2f} ms  decode step {step * 1e3:8.2f} ms  {b / step:9.1f} tok/s  "
               f"intensity {row['intensity_flop_per_byte']:7.1f} FLOP/B{extra}")
     if peak_bw:
         print(f"  balance point of this GPU: {peak_flops / peak_bw:.0f} FLOP/B")
@@ -128,6 +139,9 @@ def main() -> None:
     print(f"  decode rows computed {computed}, tokens kept {kept}: {kept / computed:.1%} useful "
           f"({1 - kept / computed:.1%} spent on rows that already finished)")
     print(f"  throughput {sum(lens) / wall:.1f} tok/s over {wall:.1f} s")
+    pre_s = sum(r.duration_ns for r in core.step_log if r.prefill_tokens) / 1e9
+    dec_s = sum(r.duration_ns for r in log) / 1e9
+    print(f"  engine time: prefill {pre_s:.1f} s ({pre_s / (pre_s + dec_s):.1%}), decode {dec_s:.1f} s")
     waits = [w for w in wait.values() if w > 0]
     if waits:
         print(f"  queued requests waited median {statistics.median(waits):.2f} s, max {max(waits):.2f} s; each batch "
@@ -152,7 +166,7 @@ def main() -> None:
         import matplotlib.pyplot as plt
     except ImportError:
         return
-    fig, (a, b, c) = plt.subplots(1, 3, figsize=(16, 4.2))
+    fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
     bs = [r["batch"] for r in rows]
     a.plot(bs, [r["tok_s"] for r in rows], marker="o", label="measured")
     a.plot(bs, [rows[0]["tok_s"] * x for x in bs], linestyle="--", color="gray", label="linear from B=1")
@@ -163,6 +177,13 @@ def main() -> None:
     c.scatter(lens, [e2e[f"m{i}"] for i in range(len(lens))], s=10)
     c.set(xlabel="output tokens requested", ylabel="queued → finished (s)",
           title=f"Static batches of {args.mixed_batch}: everyone waits for the longest")
+    d.plot(bs, [r["prefill_ms"] for r in rows], marker="o", label="prefill (whole batch)")
+    d.plot(bs, [r["step_ms"] for r in rows], marker="s", label="one decode step")
+    d.set(xscale="log", yscale="log", xlabel="batch size", ylabel="ms", title="Prefill grows with the batch, decode barely")
+    d.legend()
+    for ax in (a, b, d):
+        ax.set_xticks(bs, [str(x) for x in bs])
+        ax.set_xticks([], minor=True)
     fig.tight_layout()
     fig.savefig(out / f"s3_{tag}.png", dpi=120)
     print(f"wrote {out / f's3_{tag}.png'}")

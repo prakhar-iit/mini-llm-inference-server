@@ -26,6 +26,8 @@ Speculative decoding (M10) must reproduce non-speculative greedy output exactly 
    and max |Δlogit| between the two. That is the noise a correct implementation shows.
 2. Our engine passes if its batched-vs-batch-1 KL and max |Δlogit| are ≤ 2× HF's, and its top-1 token
    agrees at every position where the reference's top-1/top-2 margin exceeds 0.5 logits.
+   The kernel check (M5b/M5c vs the reference) uses the same HF noise on its own sequences. *Fixed 2026-12-22: it
+   compared the reference with itself, which gives zero noise and a limit no bf16 kernel can meet.*
 3. Recalibrate per hardware tier and per kernel backend (torch_ref vs FlashInfer).
 
 ## Rejected
