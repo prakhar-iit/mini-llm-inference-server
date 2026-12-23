@@ -182,6 +182,78 @@ def lengths_overview(res: Path, tag: str, c: Cost, engines: list[str], last: str
                                           for name, key in (("KV cache", "kv_gb"), ("Peak GPU memory", "peak_gb"))]}]
 
 
+PHASES = (("reading prompts (prefill)", "prefill"), ("generating (decode)", "decode"))
+CALCULATED = "Compute and memory speed are calculated from the model's size and measured times."
+
+
+def use_views(x: str, labels: list[str], get) -> list[dict]:
+    """The short report's four views of GPU use, by phase; `get(i, phase, key)` gives a value or None. Views with no data are left out."""
+    out = []
+    for name, key, unit in (("Compute (MFU)", "compute", "% of the GPU's peak"), ("Memory speed (MBU)", "bandwidth", "% of the GPU's peak"),
+                            ("KV cache size", "kv_gb", "GB"), ("Peak GPU memory", "peak_gb", "GB")):
+        series = [(s, [get(i, ph, key) for i in range(len(labels))]) for s, ph in PHASES]
+        if any(v for _, vs in series for v in vs):
+            out.append(view(name, x, labels, series, unit, colors=[0, 1]))
+    return out
+
+
+def use_title(get, i: int) -> str:
+    n = lambda ph, key: f"{v:.0f}%" if (v := get(i, ph, key)) >= 1 else "under 1%"  # noqa: E731
+    return (f"Reading uses {n('prefill', 'compute')} of the compute and {n('prefill', 'bandwidth')} of the memory speed; "
+            f"writing uses {n('decode', 'compute')} and {n('decode', 'bandwidth')}")
+
+
+def engine_use(res: Path, tag: str, c: Cost, engine: str) -> dict | None:
+    """One engine's compute, memory speed, KV cache and peak memory in each phase at each text length, for the short report."""
+    runs = {}
+    for path in res.glob(f"ladder_{tag}-len*_steps.csv"):
+        stem = path.name.removesuffix("_steps.csv")
+        steps = step_use(c, [r for r in read(path) if r["group"] == engine], cached=engine != "m0")
+        if not steps:
+            continue
+        got = runs[int(stem.rsplit("-len", 1)[1])] = {(r["phase"], k): r[k] for r in read(res / f"{stem}_memory.csv") if r["group"] == engine for k in ("kv_gb", "peak_gb")}
+        for ph in ("prefill", "decode"):  # over the whole phase: each step counts for as long as it took
+            mine = [r for r in steps if r["phase"] == ph]
+            got.update({(ph, k): sum(r[k] * r["ms"] for r in mine) / sum(r["ms"] for r in mine) for k in ("compute", "bandwidth") if mine})
+    if not runs:
+        return None
+    ns = sorted(runs)
+    get = lambda i, ph, key: runs[ns[i]].get((ph, key))  # noqa: E731
+    at = min(range(len(ns)), key=lambda i: abs(ns[i] - 1024))
+    return {"title": use_title(get, at), "views": use_views("prompt length (tokens)", [f"{n:,}" for n in ns], get),
+            "caption": f"16 requests sent at once at each length. The title is for {ns[at]:,} tokens. {CALCULATED}"}
+
+
+def all_use(uses: list[dict], memory_path: Path, engines: list[str]) -> dict:
+    """The same four views for every engine, on the same 100 requests."""
+    got = {(r["case"], r["phase"], k): r[k] and r[k] * 100 for r in uses if r["study"] == "M" for k in ("compute", "bandwidth")}
+    got.update({(r["group"], r["phase"], k): r[k] for r in (read(memory_path) if memory_path.exists() else []) for k in ("kv_gb", "peak_gb")})
+    get = lambda i, ph, key: got.get((engines[i], ph, key))  # noqa: E731
+    first, last = get(0, "decode", "bandwidth"), get(len(engines) - 1, "decode", "bandwidth")
+    return {"title": f"The final engine uses {last:.0f}% of the GPU's memory speed while writing; the naive one uses {first:.0f}%",
+            "views": use_views("engine", [engine_label(e) for e in engines], get),
+            "caption": f"The same 100 requests on every engine. {CALCULATED} The page copies in {SHORT['m5']} and {SHORT['m6']} are not counted, so their real memory speed is higher."}
+
+
+def mixed_use(uses: list[dict], run: Path, c: Cost) -> dict | None:
+    """Static against continuous batching on the mixed traffic, from the two servers' step logs."""
+    names = {"Static batching": "m3", "Continuous batching": "m4"}
+    got = {(r["case"], r["phase"], k): r[k] and r[k] * 100 for r in uses if r["study"] == "S4" for k in ("compute", "bandwidth")}
+    for name, e in names.items():
+        path = run / f"s4_{e}_steps.jsonl"
+        if not path.exists():
+            return None
+        for s in map(json.loads, path.read_text().splitlines()):
+            k = (name, "prefill" if s["prefill_tokens"] else "decode", "kv_gb")
+            got[k] = max(got.get(k, 0), s["kv_tokens_used"] * c.kv_bytes / 1e9)
+    cases = list(names)
+    get = lambda i, ph, key: got.get((cases[i], ph, key))  # noqa: E731
+    a, b = get(0, "decode", "compute"), get(1, "decode", "compute")
+    return {"title": f"While writing, continuous batching uses {b:.1f}% of the compute, static batching {a:.1f}%",
+            "views": use_views("engine", [engine_label(e) for e in names.values()], get),
+            "caption": f"The same 200 requests. {CALCULATED} The KV cache is its largest size; peak GPU memory was not logged in this test."}
+
+
 def by_group(path: Path, names: dict) -> dict:
     """A per-request CSV as {display name: rows}, in the order of `names`; empty if the run did not save one."""
     rows = read(path) if path.exists() else []
@@ -553,7 +625,9 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
              "test": words["test"], "example": words["example"]}
     hero_memory = memory_chart(f("ladder", "_memory"), "engine", engine_label, {"prefill": "prefill", "decode": "decode"}, "The same 100 requests on every engine, over the whole run.")
     overview = lengths_overview(res, tag, Cost(model, gpu), ["m0", "m1", "m4", "m6fi"], "m6fi")
-    return {"counters": real_use, "overview": overview, "heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
+    use = {"all": all_use(uses, f("ladder", "_memory"), [r["engine"] for r in lad]), slug(COMPARISON[2]): mixed_use(uses, run, Cost(model, gpu)),
+           **{slug(SHORT[r["engine"]]): engine_use(res, tag, Cost(model, gpu), r["engine"]) for r in lad}}
+    return {"use": use, "counters": real_use, "overview": overview, "heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
 
 
 def change(now, before, higher_is_better) -> str:
@@ -703,7 +777,7 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
         n = s["n"]
         t = text["steps"][str(n)]
         steps.append({"id": s["id"], "nav": s["nav"], "title": s["title"], "what": t["what"], "takeaway": t["takeaway"], "kpis": t.get("kpis") or numbers(n),
-                      "charts": [pick(s, n, title, labels, i) for (title, labels), i in zip(EXEC_CHARTS[n], t["insights"], strict=True)]})
+                      "charts": [pick(s, n, title, labels, i) for (title, labels), i in zip(EXEC_CHARTS[n], t["insights"], strict=True)] + [ch for ch in [full["use"].get(s["id"])] if ch]})
     last = full["studies"][-1]
     shown = lambda chart, says, labels=None: {"title": says["says"], "caption": says["shows"], "views": [  # noqa: E731
         dict(v, note="") for v in chart["views"] if labels is None or v["label"] in labels]}
@@ -713,7 +787,7 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
     by_len = {"what": text["lengths"]["what"], "takeaway": text["lengths"]["takeaway"],
               "charts": [shown(ch, i) for ch, i in zip(full["overview"], text["lengths"]["insights"], strict=True)]} if "lengths" in text and full["overview"] else None
     hero = pick(last, order[-1], FAR, ["Output throughput", "TTFT", "TPOT", "Prefill and decode time"], text["hero"])
-    return {"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "lengths": by_len, "studies": steps,
+    return {"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "use": full["use"]["all"], "lengths": by_len, "studies": steps,
             "learned": text["learned"], "next": text["next"], "status": text["status"]}
 
 
