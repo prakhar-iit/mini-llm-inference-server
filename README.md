@@ -13,7 +13,7 @@ Full roadmap, in build order: [`docs/distributed_inference_plan.md`](docs/distri
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Setup: budget, AWS G-quota, Llama access, dev env | In progress: budget and quotas (decisions 20, 21) open |
-| 1a | Core engine M0–M6 (KV cache, server, batching, continuous batching, paged KV, prefix caching) → **v1** | M0–M6 built and tagged `m0`–`m6`; S0–S6 scripts smoke-tested on EC2 (3B, L4, 2026-12-23), 8B smoke run and official runs pending; session plan in `scripts/aws/sessions/v1.md` (~7 h on one H100); session A (L4 smoke run) done on the 3B, but S0, S1 and S5 need a rerun on their own engine versions; R4 soak and session B scripts not written |
+| 1a | Core engine M0–M6 (KV cache, server, batching, continuous batching, paged KV, prefix caching) → **v1** | M0–M6 built and tagged `m0`–`m6`; S0–S6 scripts smoke-tested on EC2 (3B, L4, 2026-12-23), 8B smoke run and official runs pending; session plan in `scripts/aws/sessions/v1.md` (~7 h on one H100); session A (L4 smoke run) rerun on the 3B with every study on its own engine version (2026-12-23), 3 of 22 cross-checks still disagree; R4 soak and session B scripts not written |
 | 1b | M7–M10 (chunked prefill, CUDA graphs, quantization, speculative decoding) → v1.1 | — |
 | 2 | Distributed on one node (TP, router, P/D disaggregation, KV tiering, reliability) | — |
 | 3 | Multi-node cluster and cluster-scale prompt caching | — |
