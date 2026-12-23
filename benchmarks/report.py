@@ -862,7 +862,7 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
     by_len = {"what": text["lengths"]["what"], "takeaway": text["lengths"]["takeaway"],
               "charts": [shown(ch, i) for ch, i in zip(full["overview"], text["lengths"]["insights"], strict=True)]} if "lengths" in text and full["overview"] else None
     hero = pick(last, order[-1], FAR, ["Output throughput", "TTFT", "TPOT", "Prefill and decode time"], text["hero"])
-    return note_keys(lead_with_comparison({"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "lengths": by_len, "studies": steps,
+    return note_keys(lead_with_comparison({"exec": True, "summary": text.get("summary"), "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "lengths": by_len, "studies": steps,
             "learned": text["learned"], "next": text["next"], "status": text["status"]}, full["comparison"]))
 
 
