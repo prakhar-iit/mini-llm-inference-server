@@ -33,6 +33,9 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `complete.py` | Exits 1 and names what is missing if a run did not record every request, phase, engine and text length it should |
 | `names.py` | The names of the engines and what each adds, for every chart and report. Metric definitions and formulas are in `report.py` (`METRICS`) |
 | `report.py`, `report_template.html` | Two interactive HTML reports from a run's result files, one section per engine in order: a short one for a demo (`--out`; opens with a one-page executive summary (`exec.summary` in the text file) and then all engines side by side: average, median, p95 and p99 of TTFT, TPOT, prefill and decode time per request, and of MFU, MBU and KV cache over time, plus peak memory; each engine's own charts are folded away; the online copy has a notes box under every chart, saved under the chart's `key`) and one with every chart, table and check (`--full`), with the written findings from a JSON file |
+| `n1_layouts.py` | N1: starts our server or vLLM's with one split of the model (tensor or pipeline parallel), sends the same requests to each, and records TTFT, TPOT, throughput and every GPU's use |
+| `n1_check.py` | N1: `answers` compares a split model's answers with the reference's (a difference is allowed only at a near-tie); `files` names what a run failed to record |
+| `allreduce.py` | N1, D1: time for the GPUs of one machine to add their results, per message size and per engine step |
 | `g2_quality.py` | G2 quality gate (perplexity + GSM8K) with baseline save/check. `--engine final` scores the final engine (tag `m6` with FlashInfer) on GSM8K, all questions at once; `--baseline <file>` compares with any earlier result |
 
 ```bash

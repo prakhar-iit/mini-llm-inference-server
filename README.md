@@ -16,7 +16,7 @@ Full roadmap, in build order: [`docs/distributed_inference_plan.md`](docs/distri
 | 1a | Core engine M0–M6 (KV cache, server, batching, continuous batching, paged KV, prefix caching) → **v1** | M0–M6 built and tagged `m0`–`m6`; S0–S6 scripts smoke-tested on EC2 (3B, L4, 2026-12-23), 8B smoke run and official runs pending; session plan in `scripts/aws/sessions/v1.md` (~7 h on one H100); session A (L4 smoke run) rerun on the 3B with every study on its own engine version (2026-12-23), 3 of 22 cross-checks disagree because the L4 runs compute-limited work up to 14% slower from run to run (most likely its 72 W power limit), not because of the engines; R4 soak and session B scripts not written |
 | 1b | M7–M10 (chunked prefill, CUDA graphs, quantization, speculative decoding) → v1.1 | Parked 2026-12-23, with the remaining v1 runs |
 | 2 | Distributed on one node (TP, router, P/D disaggregation, KV tiering, reliability) | D1 (tensor parallelism) [written](docs/studies/D1-tensor-parallelism.md), passes on CPU; not run on GPUs |
-| 3 | Multi-node cluster and cluster-scale prompt caching | **Next: N1**, Llama 70B on two 4-GPU L4 machines, with our engine and vLLM; [planned](docs/studies/N1-70b-on-two-l4-nodes.md), not scripted or run |
+| 3 | Multi-node cluster and cluster-scale prompt caching | **Next: N1**, Llama 70B on two 4-GPU L4 machines, with our engine and vLLM; [planned](docs/studies/N1-70b-on-two-l4-nodes.md), session A scripted, not run |
 | 4 | Production stacks (vLLM + llm-d / Dynamo on EKS), self-host vs API cost study | — |
 | 5 | Capstone: Kimi K2 (MLA + MoE, expert parallelism) | — |
 

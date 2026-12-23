@@ -18,6 +18,7 @@ Checklist before any p-instance session: vCPU quota, Capacity Block if needed, p
 EFA-enabled AMI for multi-node, weights pre-staged in S3 in the same region, AWS Budgets alarm on.
 
 Session plans: [`sessions/v1.md`](sessions/v1.md) (smoke run on the L4, official S0–S6 on the H100,
-with time estimates, spot zones and interruption handling).
+with time estimates, spot zones and interruption handling). `session_a.sh` drives a run from the laptop: `RUN=smoke_a` (one L4) or
+`RUN=n1_a` (N1 session A, one g6.12xlarge). `common.sh` holds what the runs share: steps, S3 upload, automatic stop.
 
 IAM policy for the `minillm-agent` user: [`iam/`](iam/README.md).

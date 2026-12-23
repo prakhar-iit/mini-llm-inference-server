@@ -1,7 +1,7 @@
 # N1 — Llama 70B on two 4-GPU L4 machines
 
 **Milestone:** N1 · **Compared against:** the same model in other layouts, and the 8B on one GPU · **Date:** planned
-2026-12-23, not run · **Status:** plan; no scripts yet, nothing started
+2026-12-23, not run · **Status:** session A is scripted, B is not; nothing started
 
 ## Goal
 Learn to launch and run inference across machines: tensor parallelism (TP) inside a machine, pipeline parallelism (PP)
@@ -40,6 +40,24 @@ A third machine would give about 4× the KV cache for 1.5× the cost, but no fas
    cache is the limit.
 
 Record TTFT, TPOT and throughput (average, median, p95, p99), GPU use and memory per GPU, and network bytes per second.
+
+## Commands
+From the laptop, once the instance is up (ask before starting it):
+
+```bash
+RUN=n1_a scripts/aws/sessions/session_a.sh push  <ip>
+RUN=n1_a scripts/aws/sessions/session_a.sh login <ip>     # Hugging Face token, typed there
+RUN=n1_a S3_RESULTS=s3://<bucket>/<run name> scripts/aws/sessions/session_a.sh start <ip>
+```
+
+`scripts/aws/sessions/n1_a.sh` runs session A: setup, every script once at a tiny size, correctness on GPUs, then the timings
+(`benchmarks/allreduce.py`, `n1_layouts.py`, `n1_check.py`). If a correctness check fails, our engine's timings are skipped. The
+instance stops at the end, and after 4 hours in any case. Tested 2026-12-23 on CPU with a tiny model and our engine only: the vLLM
+and GPU steps have never run.
+
+**How session B will span two machines:** machine 1 (rank 0) takes the requests, schedules them and runs layers 1 to 40 on its 4 GPUs;
+machine 2 runs layers 41 to 80, picks the token and returns it. All 8 GPU processes join one group through machine 1's private
+address. Two batches take turns, so both machines have work.
 
 ## The runs
 | # | Machines | Model | Layout | Question |
@@ -84,7 +102,8 @@ in time per token and in cost.
       groups supported, offered in us-east-1a, b, c, d and f
 - [ ] Decide whether to use EFA (the same 40 Gbps, but less delay per message; needs its driver and NCCL plugin) or plain TCP
 - [ ] Budget alert raised above the $10 it is set to
-- [ ] Scripts written, and dry-run without GPUs: setup, launch on both machines, tests, upload, shutdown
+- [x] Session A scripts written and tested on CPU (2026-12-23)
+- [ ] Session B scripts: launch on both machines, tests, upload, shutdown
 
 ## Time and cost (estimates, at about $4.60 an hour per machine, AWS list price)
 | Session | Runs | Time | Cost |
@@ -94,7 +113,8 @@ in time per token and in cost.
 | Buffer for a failed launch | | | about $25 |
 | **Total** | | | **about $50, at most $75** |
 
-The times were estimated for vLLM alone. Running both engines adds to them; re-estimate when the scripts exist.
+Session A, with both engines: 2.5 to 3 h expected, $18.40 at its 4-hour limit. Session B was estimated for vLLM alone; re-estimate it
+when its scripts exist.
 
 Go / no-go: session B starts only if every layout in session A passed its correctness check. B1 starts only if B0's all-reduce
 test and the 8B both ran across the two machines.

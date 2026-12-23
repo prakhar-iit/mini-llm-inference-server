@@ -9,6 +9,7 @@
 - Workload: N1's workloads 1 to 3
 - Commands:
   - `python -m minillm.server --model-dir models/Llama-3.1-8B --attention-backend flashinfer --tensor-parallel-size 4`
+  - Both, with timings: `scripts/aws/sessions/n1_a.sh`
   - Gate: `pytest -m slow tests/test_tensor_parallel.py` (G1b: 2 and 4 GPUs against one)
 
 ## Checked so far (CPU, tiny random models, fp32; G1a)
