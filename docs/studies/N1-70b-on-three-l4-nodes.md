@@ -86,12 +86,14 @@ cache runs several times more requests at once.
 - [ ] G1b on 2 and 4 real GPUs: the first thing session A runs
 - [ ] PP in our engine (D1b), any number of stages, before session B
 - [ ] Meta's licence for Llama-3.3-70B-Instruct accepted on Hugging Face (separate from the 8B's)
-- [ ] vCPU limit for running on-demand G instances raised from 48 to 144. Session A fits in 48
-- [ ] Confirmed from AWS itself: price, local disk size, network adapter (EFA) support, and zones that offer g6.12xlarge
+- [ ] vCPU limit for running on-demand G instances raised from 48 to 144: requested 2026-12-23, waiting for AWS. Session A fits in 48
+- [x] Confirmed from AWS (2026-12-23): $4.60 an hour, 4 × 940 GB of local disk, 192 GB of RAM, 40 Gbps, EFA and cluster placement
+      groups supported, offered in us-east-1a, b, c, d and f
+- [ ] Decide whether to use EFA (the same 40 Gbps, but less delay per message; needs its driver and NCCL plugin) or plain TCP
 - [ ] Budget alert raised above the $10 it is set to
 - [ ] Scripts written, and dry-run without GPUs: setup, launch on all three machines, tests, upload, shutdown
 
-## Time and cost (estimates, at about $4.60 an hour per machine, price from third-party listings)
+## Time and cost (estimates, at about $4.60 an hour per machine, AWS list price)
 | Session | Runs | Time | Cost |
 |---|---|---|---|
 | A: one machine | A1 to A4 | about 3 h | about $14 |
