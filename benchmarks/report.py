@@ -220,7 +220,7 @@ def engine_use(res: Path, tag: str, c: Cost, engine: str) -> dict | None:
     ns = sorted(runs)
     get = lambda i, ph, key: runs[ns[i]].get((ph, key))  # noqa: E731
     at = min(range(len(ns)), key=lambda i: abs(ns[i] - 1024))
-    return {"title": use_title(get, at), "views": use_views("prompt length (tokens)", [f"{n:,}" for n in ns], get),
+    return {"key": "gpu", "title": use_title(get, at), "views": use_views("prompt length (tokens)", [f"{n:,}" for n in ns], get),
             "caption": f"16 requests sent at once at each length. The title is for {ns[at]:,} tokens. {CALCULATED}"
                        + (" Page copies are not counted, so the real memory speed is higher." if engine in ("m5", "m6") else "")}
 
@@ -250,7 +250,7 @@ def mixed_use(uses: list[dict], run: Path, c: Cost) -> dict | None:
     cases = list(names)
     get = lambda i, ph, key: got.get((cases[i], ph, key))  # noqa: E731
     a, b = get(0, "decode", "compute"), get(1, "decode", "compute")
-    return {"title": f"While writing, continuous batching uses {b:.1f}% of the compute, static batching {a:.1f}%",
+    return {"key": "gpu", "title": f"While writing, continuous batching uses {b:.1f}% of the compute, static batching {a:.1f}%",
             "views": use_views("engine", [engine_label(e) for e in names.values()], get),
             "caption": f"The same 200 requests. {CALCULATED} The KV cache is its largest size; peak GPU memory was not logged in this test."}
 
@@ -755,6 +755,18 @@ def without(v: dict, drop: set) -> dict:
     return {**v, "labels": [v["labels"][i] for i in keep], "series": [{**x, "values": [x["values"][i] for i in keep]} for x in v["series"]]}
 
 
+def note_keys(page: dict) -> dict:
+    """A lasting name for every chart of the short report. The reader's notes are saved under it, so never change one: a chart's
+    number and title may change, its key may not."""
+    for name in ("hero", "spread", "use"):
+        if page.get(name):
+            page[name]["key"] = f"summary-{name}"
+    for section, charts in [(s["id"], s["charts"]) for s in page["studies"]] + [("text-length", (page.get("lengths") or {}).get("charts", []))]:
+        for i, ch in enumerate(charts, 1):
+            ch["key"] = f"{section}-{ch.get('key', i)}"
+    return page
+
+
 def executive(full: dict, words: dict, lad: list[dict]) -> dict:
     """The demo version: per engine one line, three numbers, the charts that carry the finding, one takeaway."""
     text = words["exec"]
@@ -791,8 +803,8 @@ def executive(full: dict, words: dict, lad: list[dict]) -> dict:
     by_len = {"what": text["lengths"]["what"], "takeaway": text["lengths"]["takeaway"],
               "charts": [shown(ch, i) for ch, i in zip(full["overview"], text["lengths"]["insights"], strict=True)]} if "lengths" in text and full["overview"] else None
     hero = pick(last, order[-1], FAR, ["Output throughput", "TTFT", "TPOT", "Prefill and decode time"], text["hero"])
-    return {"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "use": full["use"]["all"], "lengths": by_len, "studies": steps,
-            "learned": text["learned"], "next": text["next"], "status": text["status"]}
+    return note_keys({"exec": True, "headline": text["headline"], "intro": text["intro"], "kpis": text["kpis"], "terms": text["terms"], "hero": hero, "spread": spread, "use": full["use"]["all"], "lengths": by_len, "studies": steps,
+            "learned": text["learned"], "next": text["next"], "status": text["status"]})
 
 
 def main() -> None:
