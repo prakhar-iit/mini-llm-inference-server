@@ -232,7 +232,7 @@ def all_use(uses: list[dict], memory_path: Path, engines: list[str]) -> dict:
     get = lambda i, ph, key: got.get((engines[i], ph, key))  # noqa: E731
     first, last = get(0, "decode", "bandwidth"), get(len(engines) - 1, "decode", "bandwidth")
     return {"title": f"The final engine uses {last:.0f}% of the GPU's memory speed while writing; the naive one uses {first:.0f}%",
-            "views": use_views("engine", [engine_label(e) for e in engines], get),
+            "views": sorted(use_views("engine", [engine_label(e) for e in engines], get), key=lambda v: "MBU" not in v["label"]),  # the title's view first
             "caption": f"The same 100 requests on every engine. {CALCULATED} The page copies in {SHORT['m5']} and {SHORT['m6']} are not counted, so their real memory speed is higher."}
 
 
