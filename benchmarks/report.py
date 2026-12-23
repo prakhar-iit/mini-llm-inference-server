@@ -46,6 +46,30 @@ def view(label, x, labels, series, unit, type="bar", **kw) -> dict:
             "series": [{"name": n, "values": v} for n, v in series], **kw}
 
 
+# What each figure shows and which statistic it plots, in figure order per section; the page adds "Figure N."
+CAPTIONS = {
+    "M": ["The same requests, all sent at once, run through every engine. Prefill time is the total spent reading prompts; decode "
+          "time is the total spent generating. Time to first token and time per token are averages over all requests."],
+    "S0": ["Time to generate one token when the whole text is reread every time (median of repeated runs), and the total time to "
+           "generate a short answer (one run)."],
+    "S1": ["The same text lengths with and without the KV cache. Times are medians of repeated runs."],
+    "S2": ["One request at a time on the web server, as requests arrive faster. The queue, prefill and decode split and the wait "
+           "are averages; time to first token shows the median and the slowest 1%."],
+    "S3": ["Requests with equal prompts run together in one batch. A decode step gives every request one token; its time is the "
+           "median step. Prefill is one measurement per batch size."],
+    "S4": ["The same real requests, arriving over time, on both engines. The time split shows averages; the other times show "
+           "the slowest 1% of requests or gaps."],
+    "S5": ["The same requests with the same amount of KV memory, reserved up front or handed out in pages. Prefill and decode are "
+           "totals over the run.",
+           "The paged engine as its KV memory shrinks. Paused requests lose their stored text and have to be read again. "
+           "Time to first token is for the slowest 1%.",
+           "Median time for one decode step with each attention kernel, at the number of requests and text length on the button."],
+    "S6": ["Prompts of equal length in which a growing share of the text is the same. Times are averages, without the first "
+           "request, which fills the cache.",
+           "Agent conversations that resend their history on every turn, with the prefix cache off and on. Totals over all turns."],
+}
+
+
 def gpu_charts(study: str, uses: list[dict], logs: list[tuple[str, dict]]) -> list[dict]:
     """The GPU chart of one study: compute and bandwidth by phase, then the once-per-second log if there is one."""
     mine = [r for r in uses if r["study"] == study]
@@ -67,7 +91,9 @@ def gpu_charts(study: str, uses: list[dict], logs: list[tuple[str, dict]]) -> li
         for key, label, unit in (("busy", "GPU busy", "% of the time"), ("power", "Power", "watts"), ("memory", "Memory", "GB")):
             views.append(view(f"{label} over time{name}", "seconds since the start", g_["seconds"], [(label, g_[key])], unit, "line",
                               note=f"Average {g_['busy_mean']:.0f}% busy and {g_['power_mean']:.0f} W; peak memory {g_['memory_peak']:.1f} GB."))
-    return [{"title": "How much of the GPU each phase uses", "views": views}] if views else []
+    where = "every engine in Figure 1" if study == "M" else f"study {study}"
+    return [{"title": "How much of the GPU each phase uses", "views": views,
+             "caption": f"Share of the GPU's peak compute and memory bandwidth used while reading and generating, for {where}."}] if views else []
 
 
 def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
@@ -185,9 +211,12 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
 
     lad = read(f("ladder"))
     names = [f"{r['engine'][:2].upper()}{' fast' if r['engine'] == 'm6fi' else ''}\n{ENGINES[r['engine']]}" for r in lad]
-    hero = {"title": f"The same {words.get('ladder_requests', 100)} requests through every engine", "views": [
+    hero = {"caption": CAPTIONS["M"][0], "title": f"The same {words.get('ladder_requests', 100)} requests through every engine", "views": [
         view("Output speed", "engine", names, [("speed", col(lad, "tok_s"))], "tokens/s"),
-        view("Prefill vs decode", "engine", names, [("reading prompts (prefill)", col(lad, "prefill_s")), ("generating (decode)", col(lad, "decode_s"))], "s", "stack"),
+        view("Prefill time", "engine", names, [("reading prompts (prefill)", col(lad, "prefill_s"))], "s"),
+        view("Decode time", "engine", names, [("generating (decode)", col(lad, "decode_s"))], "s", colors=[1]),
+        view("Prefill and decode side by side", "engine", names, [("reading prompts (prefill)", col(lad, "prefill_s")), ("generating (decode)", col(lad, "decode_s"))], "s",
+             log=True, note="Log scale: each gridline is 10 times the one below, so that both phases stay readable. Compare the numbers, not the bar heights."),
         view("Time to first token", "engine", names, [("average time to first token (TTFT)", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
         view("Time per token", "engine", names, [("average time per token (TPOT)", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")]}
     gains = {"gain": True, "head": ["Engine", "Name", "Speed", "Average time to first token", "Average time per token", "vs previous", "vs M0"],
@@ -199,6 +228,8 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     run = next(iter(res.glob(f"smoke_a/*{model}")), res)
     logs = {k: [(f", {n.split('_')[1].upper()}" if len(v) > 1 else "", x) for n in v if (x := log(run / f"{n}.gpu.csv"))] for k, v in steps.items()}
     for k in out:
+        for chart, caption in zip(out[k]["charts"], CAPTIONS[k], strict=True):
+            chart["caption"] = caption
         out[k]["charts"] += gpu_charts(k, uses, logs[k])
     studies = [{"id": k.lower(), "nav": f"{k} {STUDIES[k]}", **words[k], **out[k], "title": f"{k}: {STUDIES[k]}"} for k in out]
     return {"heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "gains": gains, "studies": studies, "top": top}
