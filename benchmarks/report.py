@@ -55,7 +55,7 @@ def build(res: Path, tag: str, words: dict) -> dict:
     lens = [n for n in step0 if n in itl1]
     top = lens[-1]
     out["S0"] = {"charts": [{"title": "Without a cache, every token costs a full read of the text", "views": [
-        view("Time per token", "text length (tokens)", step0, [("TTFT = every later token", list(step0.values()))], "ms", "line"),
+        view("Time per token", "text length (tokens)", step0, [("every token, first and later", list(step0.values()))], "ms", "line"),
         view("Total time so far", "tokens generated", [int(r["x"]) for r in s0 if r["kind"] == "cumulative"][3::4],
              [("time", [r["seconds"] for r in s0 if r["kind"] == "cumulative"][3::4])], "s", "line")]}],
         "metrics": {"head": ["Text length", "TTFT", "Each later token", "Speed"],
@@ -77,9 +77,9 @@ def build(res: Path, tag: str, words: dict) -> dict:
     rhos, q = [f"{float(k):.0%}" for k in s2], list(s2.values())
     other = over["client_ttft"] - over["prefill"]
     out["S2"] = {"charts": [{"title": "Load adds waiting, not GPU time", "views": [
-        view("Queue, prefill, decode", "load (share of capacity)", rhos, [("queue", col(q, "queue_ms")), ("prefill", col(q, "prefill_ms")), ("decode", col(q, "decode_ms"))], "ms", "stack"),
-        view("Wait vs theory", "load (share of capacity)", rhos, [("measured", col(q, "mean_wait_ms")), ("M/D/1 theory", col(q, "mdl_predicted_wait_ms"))], "ms", "line"),
-        view("TTFT", "load (share of capacity)", rhos, [("median", col(q, "ttft_p50_ms")), ("slowest 1%", col(q, "ttft_p99_ms"))], "ms", "line", ref={"name": "target", "value": 1000})]}],
+        view("Queue, prefill, decode", "load (share of capacity)", rhos, [("waiting in the queue", col(q, "queue_ms")), ("reading prompts (prefill)", col(q, "prefill_ms")), ("generating (decode)", col(q, "decode_ms"))], "ms", "stack"),
+        view("Wait vs theory", "load (share of capacity)", rhos, [("measured", col(q, "mean_wait_ms")), ("queueing theory (M/D/1)", col(q, "mdl_predicted_wait_ms"))], "ms", "line"),
+        view("Time to first token", "load (share of capacity)", rhos, [("median", col(q, "ttft_p50_ms")), ("slowest 1%", col(q, "ttft_p99_ms"))], "ms", "line", ref={"name": "target", "value": 1000})]}],
         "metrics": {"head": ["Load", "Queue", "Prefill", "Decode", "TTFT median", "TTFT slowest 1%"],
                     "rows": [["Idle server", g(over["queue"], " ms"), g(over["prefill"], " ms"), "1 token only", g(over["client_ttft"], " ms"), "–"]]
                     + [[n, *(g(r[k], " ms") for k in ("queue_ms", "prefill_ms", "decode_ms", "ttft_p50_ms", "ttft_p99_ms"))] for n, r in zip(rhos, q)]}}
@@ -96,7 +96,7 @@ def build(res: Path, tag: str, words: dict) -> dict:
 
     m3, m4 = read(f("s4", "-m3"))[0], read(f("s4", "-m4"))[0]
     both, names = [m3, m4], ["M3 static", "M4 continuous"]
-    stages = [("queue", "queue_ms"), ("prefill", "prefill_ms"), ("decode", "decode_ms")]
+    stages = [("waiting in the queue", "queue_ms"), ("reading the prompt (prefill)", "prefill_ms"), ("generating (decode)", "decode_ms")]
     kinds = ["long prompts", "short prompts"]
     lat = lambda k, m=1.0: [(n, [r[f"a_{k}"] * m, r[f"b_{k}"] * m]) for n, r in zip(names, both)]  # noqa: E731
     rows4 = [("Finished requests per second", "requests_s", "", 1), ("Output speed", "output_tok_s", " tok/s", 1),
@@ -107,8 +107,8 @@ def build(res: Path, tag: str, words: dict) -> dict:
     out["S4"] = {"charts": [{"title": "Same 200 requests: static vs continuous batching", "views": [
         view("Where time goes", "average request", [f"{n.split()[0]}\n{k}" for k in kinds for n in names],
              [(s, [r[f"{c}_{k}"] / 1e3 for c in "ab" for r in both]) for s, k in stages], "s", "stack"),
-        view("TTFT, slowest 1%", "request type", kinds, lat("ttft_p99_ms", 1e-3), "s"),
-        view("TPOT, slowest 1%", "request type", kinds, lat("tpot_p99_ms"), "ms", ref={"name": "target", "value": 50}),
+        view("Time to first token, slowest 1%", "request type", kinds, lat("ttft_p99_ms", 1e-3), "s"),
+        view("Time per token, slowest 1%", "request type", kinds, lat("tpot_p99_ms"), "ms", ref={"name": "target", "value": 50}),
         view("Output speed", "engine", names, [("speed", col(both, "output_tok_s"))], "tokens/s"),
         view("Gaps between tokens", "short prompts, slowest 1%", names, [("gap", col(both, "b_itl_p99_ms"))], "ms")]}],
         "metrics": {"gain": True, "head": ["Metric", "M3 static", "M4 continuous", "M4 ÷ M3"],
@@ -127,12 +127,12 @@ def build(res: Path, tag: str, words: dict) -> dict:
         {"title": "Same KV memory: reserved vs paged", "views": [
             view("Output speed", "memory layout", ["Reserved (M4)", "Paged (M5)"], [("speed", col(mem, "output_tok_s"))], "tokens/s"),
             view("Requests at once", "memory layout", ["Reserved (M4)", "Paged (M5)"], [("average running", col(mem, "mean_running"))], "requests"),
-            view("Prefill vs decode", "memory layout", ["Reserved (M4)", "Paged (M5)"], [("prefill", col(mem, "prefill_s")), ("decode", col(mem, "decode_s"))], "s", "stack")]},
+            view("Prefill vs decode", "memory layout", ["Reserved (M4)", "Paged (M5)"], [("reading prompts (prefill)", col(mem, "prefill_s")), ("generating (decode)", col(mem, "decode_s"))], "s", "stack")]},
         {"title": "Shrinking the KV memory", "views": [
-            view("Output speed", "pool size (share of 1 GB)", pool, [("speed", col(pr, "output_tok_s"))], "tokens/s", "line"),
-            view("Prefill vs decode", "pool size (share of 1 GB)", pool, [("prefill, redone work included", col(pr, "prefill_s")), ("decode", col(pr, "decode_s"))], "s", "stack"),
-            view("Paused requests", "pool size (share of 1 GB)", pool, [("pauses", col(pr, "preemptions"))], "pauses"),
-            view("TTFT, slowest 1%", "pool size (share of 1 GB)", pool, [("TTFT", col(pr, "ttft_p99_s"))], "s", "line")]},
+            view("Output speed", "KV memory (share of 1 GB)", pool, [("speed", col(pr, "output_tok_s"))], "tokens/s", "line"),
+            view("Prefill vs decode", "KV memory (share of 1 GB)", pool, [("prefill, redone work included", col(pr, "prefill_s")), ("generating (decode)", col(pr, "decode_s"))], "s", "stack"),
+            view("Paused requests", "KV memory (share of 1 GB)", pool, [("pauses", col(pr, "preemptions"))], "pauses"),
+            view("Time to first token, slowest 1%", "KV memory (share of 1 GB)", pool, [("time to first token", col(pr, "ttft_p99_s"))], "s", "line")]},
         {"title": "One decode step by attention kernel", "views": kernel_views[::-1]}],
         "metrics": {"gain": True, "head": ["Metric", "Reserved (M4)", "Paged (M5)", "Paged ÷ reserved"],
                     "rows": [[n, g(mem[0][k], u), g(mem[1][k], u), f"{mem[1][k] / mem[0][k]:.2f}×" if mem[0][k] else "–"] for n, k, u in
@@ -145,23 +145,23 @@ def build(res: Path, tag: str, words: dict) -> dict:
     tot = {k: [sum(r[k] for r in ag if r["mode"] == m) / 1e3 for m in ("off", "on")] for k in ("ttft_ms", "decode_ms")}
     out["S6"] = {"charts": [
         {"title": "The more prompts share, the less there is to read", "views": [
-            view("TTFT", "share of the prompt that repeats", share, [("cache off", col(s6, "ttft_off_ms")), ("cache on", col(s6, "ttft_on_ms"))], "ms", "line"),
+            view("Time to first token", "share of the prompt that repeats", share, [("cache off", col(s6, "ttft_off_ms")), ("cache on", col(s6, "ttft_on_ms"))], "ms", "line"),
             view("Decode", "share of the prompt that repeats", share, [("cache off", col(s6, "decode_off_ms")), ("cache on", col(s6, "decode_on_ms"))], "ms", "line"),
-            view("Speedup", "share of the prompt that repeats", share, [("TTFT speedup", col(s6, "speedup"))], "×")]},
+            view("Speedup", "share of the prompt that repeats", share, [("time to first token, speedup", col(s6, "speedup"))], "×")]},
         {"title": "Agent conversations, all turns", "views": [
-            view("Prefill vs decode", "prefix cache", ["Off", "On"], [("prefill", tot["ttft_ms"]), ("decode", tot["decode_ms"])], "s", "stack")]}],
+            view("Prefill vs decode", "prefix cache", ["Off", "On"], [("reading prompts (prefill)", tot["ttft_ms"]), ("generating (decode)", tot["decode_ms"])], "s", "stack")]}],
         "metrics": {"gain": True, "head": ["Shared part", "TTFT, cache off", "TTFT, cache on", "TTFT gain"],
                     "rows": [[n, g(r["ttft_off_ms"], " ms"), g(r["ttft_on_ms"], " ms"), times(r["speedup"], 1)] for n, r in zip(share, s6)]
                     + [["Agent turns: total prefill", g(tot["ttft_ms"][0], " s"), g(tot["ttft_ms"][1], " s"), times(*tot["ttft_ms"])],
                        ["Agent turns: total decode", g(tot["decode_ms"][0], " s"), g(tot["decode_ms"][1], " s"), times(*tot["decode_ms"])]]}}
 
     lad = read(f("ladder"))
-    names = [f"{r['engine'].upper().replace('FI', '')}\n{r['adds'].lstrip('+ ')}" for r in lad]
+    names = [f"{r['engine'].upper().replace('FI', ' fast')}\n{r['adds'].lstrip('+ ')}" for r in lad]
     hero = {"title": f"The same {words.get('ladder_requests', 100)} requests through every engine", "views": [
         view("Output speed", "engine", names, [("speed", col(lad, "tok_s"))], "tokens/s"),
-        view("Prefill vs decode", "engine", names, [("prefill", col(lad, "prefill_s")), ("decode", col(lad, "decode_s"))], "s", "stack"),
-        view("TTFT", "engine", names, [("mean TTFT", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
-        view("TPOT", "engine", names, [("mean TPOT", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")]}
+        view("Prefill vs decode", "engine", names, [("reading prompts (prefill)", col(lad, "prefill_s")), ("generating (decode)", col(lad, "decode_s"))], "s", "stack"),
+        view("Time to first token", "engine", names, [("average time to first token (TTFT)", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
+        view("Time per token", "engine", names, [("average time per token (TPOT)", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")]}
     gains = {"gain": True, "head": ["Engine", "Adds", "Speed", "Mean TTFT", "Mean TPOT", "vs previous", "vs M0"],
              "rows": [[n.split("\n")[0], n.split("\n")[1], g(r["tok_s"], " tok/s"), g(r["ttft_mean_ms"] / 1e3, " s"), g(r["tpot_mean_ms"], " ms"),
                        f"{r['tok_s'] / lad[i - 1]['tok_s']:.2f}×" if i else "–", f"{r['tok_s'] / lad[0]['tok_s']:.1f}×"]

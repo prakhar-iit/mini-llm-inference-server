@@ -125,10 +125,10 @@ def main() -> None:
         return
     fig, (a, b) = plt.subplots(1, 2, figsize=(10, 4))
     a.plot([r[0] for r in step_rows], [r[1] * 1e3 for r in step_rows], marker="o")
-    a.set(xlabel="sequence length L (tokens)", ylabel="TTFT = time per token (ms)", title="No cache: every token costs a full TTFT")
+    a.set(xlabel="Text length so far (tokens)", ylabel="Time for each new token (ms)", title="Without a cache, longer text makes every token slower")
     b.plot(range(1, len(cumulative) + 1), cumulative)
-    b.set(xlabel="tokens generated", ylabel="cumulative time (s)", title="Total generation time")
-    fig.suptitle(f"S0 no KV cache — {name}, {info.name}")
+    b.set(xlabel="Tokens generated", ylabel="Total time (seconds)", title="Total time to generate an answer")
+    fig.suptitle(f"Study S0: generating without a KV cache ({name} on {info.name})")
     fig.tight_layout()
     png_path = out_dir / f"s0_{tag}.png"
     fig.savefig(png_path, dpi=120)

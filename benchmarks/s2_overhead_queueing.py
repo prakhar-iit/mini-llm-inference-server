@@ -126,27 +126,28 @@ def main() -> None:
     fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
     base = [0.0] * len(rows)
     for key in ("queue_ms", "prefill_ms", "decode_ms"):
-        d.bar([f"{r['rho']:g}" for r in rows], [r[key] for r in rows], bottom=base, label=key[:-3])
+        d.bar([f"{r['rho']:.0%}" for r in rows], [r[key] for r in rows], bottom=base, label={"queue_ms": "waiting in the queue", "prefill_ms": "reading the prompt (prefill)",
+                                                                                    "decode_ms": "generating (decode)"}[key])
         base = [x + r[key] for x, r in zip(base, rows)]
-    d.set(xlabel="utilization rho", ylabel="mean ms per request", title="Queue, prefill and decode")
+    d.set(xlabel="Load (share of what the server can handle)", ylabel="Average time per request (ms)", title="Where a request's time goes")
     d.legend()
     left = 0.0
     for label, ms in stages.items():
         a.barh([0], [ms], left=left, label=f"{label} ({ms:.2f} ms)")
         left += ms
-    a.set(yticks=[], xlabel="ms", title="Part 1: where TTFT goes (idle server)")
+    a.set(yticks=[], xlabel="Time (ms)", title="Where the time to first token goes (idle server)")
     a.legend(fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2)
     rhos = [r["rho"] for r in rows]
     b.plot(rhos, [r["mean_wait_ms"] for r in rows], marker="o", label="measured")
     pr = [(r["rho"], r["mdl_predicted_wait_ms"]) for r in rows if r["mdl_predicted_wait_ms"] is not None]
     if pr:
-        b.plot(*zip(*pr), linestyle="--", label="M/D/1 prediction")
-    b.set(xlabel="utilization rho = rate × S", ylabel="mean queue wait (ms)", title="Part 2: queueing", yscale="log")
+        b.plot(*zip(*pr), linestyle="--", label="queueing theory (M/D/1)")
+    b.set(xlabel="Load (1.0 = the most the server can handle)", ylabel="Average wait in the queue (ms)", title="Waiting time as load rises", yscale="log")
     b.legend()
     c.plot([r["rate"] for r in rows], [r["ttft_p99_ms"] for r in rows], marker="o")
-    c.axhline(SLOS["random"][0] * 1e3, color="gray", linestyle=":", label="TTFT SLO")
-    c.axvline(1 / service_s, color="gray", linestyle="--", label="capacity 1/S")
-    c.set(xlabel="arrival rate (req/s)", ylabel="p99 TTFT (ms)", title="p99 TTFT vs load", yscale="log")
+    c.axhline(SLOS["random"][0] * 1e3, color="gray", linestyle=":", label="target: 1 second")
+    c.axvline(1 / service_s, color="gray", linestyle="--", label="most the server can handle")
+    c.set(xlabel="Requests arriving per second", ylabel="Time to first token, slowest 1% (ms)", title="Slowest responses as load rises", yscale="log")
     c.legend()
     fig.tight_layout()
     fig.savefig(out / f"s2_{args.tag}.png", dpi=120)

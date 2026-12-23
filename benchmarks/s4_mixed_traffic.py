@@ -107,6 +107,12 @@ def measure(args) -> None:
     print(f"wrote {path}")
 
 
+def plain(tag: str) -> str:
+    """A chart label for an engine: its tag's last part, in words."""
+    end = tag.rsplit("-", 1)[-1]
+    return {"m3": "Static batching (M3)", "m4": "Continuous batching (M4)"}.get(end, end)
+
+
 def compare(tags: list[str]) -> None:
     import matplotlib
 
@@ -117,12 +123,12 @@ def compare(tags: list[str]) -> None:
         with open(RESULTS / f"s4_{tag}.csv") as fh:
             return [{k: (float(v) if v not in ("", None) else None) for k, v in r.items()} for r in csv.DictReader(fh)]
 
-    panels = [("goodput_req_s", "goodput (req/s meeting SLO)", None),
-              ("a_ttft_p99_ms", "A (long prompts): p99 TTFT (ms)", SLOS["a"][0]),
-              ("b_ttft_p99_ms", "B (short prompts): p99 TTFT (ms)", SLOS["b"][0]),
-              ("b_itl_p99_ms", "B: p99 inter-token latency (ms)", None),
-              ("a_tpot_p99_ms", "A: p99 TPOT (ms)", SLOS["a"][1]),
-              ("b_tpot_p99_ms", "B: p99 TPOT (ms)", SLOS["b"][1])]
+    panels = [("goodput_req_s", "Requests per second that met both targets", None),
+              ("a_ttft_p99_ms", "Long prompts: time to first token, slowest 1% (ms)", SLOS["a"][0]),
+              ("b_ttft_p99_ms", "Short prompts: time to first token, slowest 1% (ms)", SLOS["b"][0]),
+              ("b_itl_p99_ms", "Short prompts: longest pauses between tokens (ms)", None),
+              ("a_tpot_p99_ms", "Long prompts: time per token, slowest 1% (ms)", SLOS["a"][1]),
+              ("b_tpot_p99_ms", "Short prompts: time per token, slowest 1% (ms)", SLOS["b"][1])]
     runs = {tag: load(tag) for tag in tags}
     one_rate = all(len(rows) == 1 for rows in runs.values())  # a line needs several rates; one rate gets bars
     fig, axes = plt.subplots(2, 3, figsize=(15, 8))
@@ -133,13 +139,13 @@ def compare(tags: list[str]) -> None:
         for tag, rows in runs.items():
             pts = [(r["rate"], r[key]) for r in rows if r.get(key) is not None]
             if one_rate and pts:
-                ax.bar_label(ax.bar(tag.rsplit("-", 1)[-1], pts[0][1], width=0.5), fmt="%.2f" if slo is None else "%.0f")
+                ax.bar_label(ax.bar(plain(tag), pts[0][1], width=0.5), fmt="%.2f" if slo is None else "%.0f")
             elif pts:
-                ax.plot(*zip(*pts), marker="o", label=tag)
-        ax.set(ylabel=label, xlabel=f"at {next(iter(runs.values()))[0]['rate']:g} req/s" if one_rate
-               else "arrival rate (req/s)")
+                ax.plot(*zip(*pts), marker="o", label=plain(tag))
+        ax.set(ylabel=label, xlabel=f"{next(iter(runs.values()))[0]['rate']:g} request(s) arriving per second" if one_rate
+               else "Requests arriving per second")
         if slo is not None:
-            ax.axhline(slo * 1e3, color="gray", linestyle=":", label="SLO")
+            ax.axhline(slo * 1e3, color="gray", linestyle=":", label="target")
         if not one_rate and key.endswith("_ms"):
             ax.set_yscale("log")
         if ax.get_legend_handles_labels()[0]:
@@ -153,17 +159,18 @@ def compare(tags: list[str]) -> None:
     if not all(r.get("a_queue_ms") is not None and r.get("b_queue_ms") is not None for rows in runs.values() for r in rows):
         return  # results from before the breakdown was recorded
     fig, axes = plt.subplots(1, 2, figsize=(13, 4.5))
-    for ax, cls, title in zip(axes, ("a", "b"), ("A (long prompts)", "B (short prompts)")):
-        bars = [(f"{tag.rsplit('-', 1)[-1]}\n{r['rate']:g}/s", r) for tag, rows in runs.items() for r in rows]
+    for ax, cls, title in zip(axes, ("a", "b"), ("Long prompts", "Short prompts")):
+        bars = [(f"{plain(tag)}\n{r['rate']:g} per second", r) for tag, rows in runs.items() for r in rows]
         base = [0.0] * len(bars)
         for stage in ("queue", "prefill", "decode"):
             vals = [r[f"{cls}_{stage}_ms"] for _, r in bars]
-            ax.bar([name for name, _ in bars], vals, bottom=base, width=0.6, label=stage)
+            ax.bar([name for name, _ in bars], [v / 1e3 for v in vals], bottom=[x / 1e3 for x in base], width=0.6,
+                   label={"queue": "waiting in the queue", "prefill": "reading the prompt (prefill)", "decode": "generating (decode)"}[stage])
             base = [x + v for x, v in zip(base, vals)]
         for name, r in bars:
             print(f"  {title} {name.replace(chr(10), ' ')}: " + "  ".join(
                 f"{stage} {r[f'{cls}_{stage}_ms']:.0f} ms" for stage in ("queue", "prefill", "decode")))
-        ax.set(ylabel="mean ms per request", title=title)
+        ax.set(ylabel="Average time per request (seconds)", title=title)
         ax.legend()
     fig.tight_layout()
     out = out.with_name(out.stem + "_stages.png")

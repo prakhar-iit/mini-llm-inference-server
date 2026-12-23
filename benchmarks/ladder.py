@@ -164,21 +164,21 @@ def plot(rows: list[dict], title: str, path: Path) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    names = [f"{r['engine']}\n{r['adds']}" for r in rows]
+    names = [f"{r['adds'].lstrip('+ ').capitalize()}\n({r['engine'][:2].upper()})" for r in rows]
     fig, axes = plt.subplots(2, 2, figsize=(17, 9))
     a, b, c, d = axes.flat
     a.bar_label(a.bar(names, [r["tok_s"] for r in rows], color="tab:blue"),
                 labels=[f"{r['tok_s']:.0f}\n({r['tok_s'] / rows[0]['tok_s']:.1f}×)" for r in rows])
-    a.set(ylabel="output tokens/s", title="Throughput (× over the first engine)")
+    a.set(ylabel="Total speed (tokens per second)", title="Total speed (and gain over the first engine)")
     a.margins(y=0.18)
-    b.bar(names, [r["prefill_s"] for r in rows], label="prefill")
-    b.bar(names, [r["decode_s"] for r in rows], bottom=[r["prefill_s"] for r in rows], label="decode")
-    b.set(ylabel="engine time for all requests (s)", title="Prefill vs decode", yscale="linear")
+    b.bar(names, [r["prefill_s"] for r in rows], label="reading prompts (prefill)")
+    b.bar(names, [r["decode_s"] for r in rows], bottom=[r["prefill_s"] for r in rows], label="generating (decode)")
+    b.set(ylabel="Total time (seconds)", title="Where the time goes", yscale="linear")
     b.legend()
     c.bar_label(c.bar(names, [r["ttft_mean_ms"] / 1e3 for r in rows], color="tab:green"), fmt="%.1f")
-    c.set(ylabel="mean TTFT (s), queueing included", title="TTFT when every request arrives at once")
+    c.set(ylabel="Average time to first token (seconds)", title="Wait for the first token, when all requests arrive at once")
     d.bar_label(d.bar(names, [r["tpot_mean_ms"] for r in rows], color="tab:red"), fmt="%.0f")
-    d.set(ylabel="mean TPOT (ms)", title="Time per output token, as one user sees it")
+    d.set(ylabel="Average time per token (ms)", title="Speed one user sees after the first token")
     for ax in axes.flat:
         ax.tick_params(axis="x", labelsize=7.5)
     fig.suptitle(title)

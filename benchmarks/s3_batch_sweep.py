@@ -169,17 +169,17 @@ def main() -> None:
     fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
     bs = [r["batch"] for r in rows]
     a.plot(bs, [r["tok_s"] for r in rows], marker="o", label="measured")
-    a.plot(bs, [rows[0]["tok_s"] * x for x in bs], linestyle="--", color="gray", label="linear from B=1")
-    a.set(xscale="log", yscale="log", xlabel="batch size", ylabel="decode tokens/s", title="Throughput vs batch")
+    a.plot(bs, [rows[0]["tok_s"] * x for x in bs], linestyle="--", color="gray", label="perfect scaling")
+    a.set(xscale="log", yscale="log", xlabel="Requests running at once", ylabel="Total speed (tokens per second)", title="Total speed")
     a.legend()
     b.plot(bs, [r["step_ms"] for r in rows], marker="o")
-    b.set(xscale="log", xlabel="batch size", ylabel="decode step (ms)", title="Step time (ITL) vs batch")
+    b.set(xscale="log", xlabel="Requests running at once", ylabel="Time for each new token (ms)", title="What each user sees")
     c.scatter(lens, [e2e[f"m{i}"] for i in range(len(lens))], s=10)
-    c.set(xlabel="output tokens requested", ylabel="queued → finished (s)",
+    c.set(xlabel="Length of the answer (tokens)", ylabel="Time until the answer is done (seconds)",
           title=f"Static batches of {args.mixed_batch}: everyone waits for the longest")
-    d.plot(bs, [r["prefill_ms"] for r in rows], marker="o", label="prefill (whole batch)")
-    d.plot(bs, [r["step_ms"] for r in rows], marker="s", label="one decode step")
-    d.set(xscale="log", yscale="log", xlabel="batch size", ylabel="ms", title="Prefill grows with the batch, decode barely")
+    d.plot(bs, [r["prefill_ms"] for r in rows], marker="o", label="reading all the prompts (prefill)")
+    d.plot(bs, [r["step_ms"] for r in rows], marker="s", label="one new token for everyone (decode)")
+    d.set(xscale="log", yscale="log", xlabel="Requests running at once", ylabel="Time (ms)", title="Reading grows with the batch, generating barely does")
     d.legend()
     for ax in (a, b, d):
         ax.set_xticks(bs, [str(x) for x in bs])

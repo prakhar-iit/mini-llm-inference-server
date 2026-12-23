@@ -173,24 +173,24 @@ def main() -> None:
     dec = [r for r in rows if r["sweep"] == "decode"]
     fig, axes = plt.subplots(1, 3, figsize=(15, 4))
     axes[0].loglog([r["tokens"] for r in pre], [r["ttft_ms"] for r in pre], marker="o")
-    axes[0].set(xlabel="prompt length (tokens)", ylabel="TTFT (ms)", title="Prefill: TTFT vs prompt length")
+    axes[0].set(xlabel="Prompt length (tokens)", ylabel="Time to first token (ms)", title="Reading the prompt (prefill)")
     axes[1].plot([r["tokens"] for r in dec], [r["itl_ms"] for r in dec], linewidth=0.8)
     if peak_bw:
-        axes[1].axhline(cost.weight_bytes / peak_bw * 1e3, linestyle="--", color="gray", label="decode floor")
+        axes[1].axhline(cost.weight_bytes / peak_bw * 1e3, linestyle="--", color="gray", label="fastest possible (memory speed limit)")
         axes[1].legend()
-    axes[1].set(xlabel="context length (tokens)", ylabel="ITL (ms)", title="Decode: ITL vs context")
+    axes[1].set(xlabel="Text length so far (tokens)", ylabel="Time for each new token (ms)", title="Generating tokens (decode)")
     if peak_flops:
-        axes[2].semilogx([r["tokens"] for r in pre], [r["mfu"] * 100 for r in pre], marker="o", label="prefill MFU")
-        axes[2].semilogx([r["tokens"] for r in dec], [r["mbu"] * 100 for r in dec], linewidth=0.8, label="decode MBU")
-        axes[2].set(xlabel="tokens", ylabel="% of peak", title="Utilization")
+        axes[2].semilogx([r["tokens"] for r in pre], [r["mfu"] * 100 for r in pre], marker="o", label="prefill: compute used")
+        axes[2].semilogx([r["tokens"] for r in dec], [r["mbu"] * 100 for r in dec], linewidth=0.8, label="decode: memory bandwidth used")
+        axes[2].set(xlabel="Text length (tokens)", ylabel="Share of the GPU's peak (%)", title="How hard the GPU works")
         axes[2].legend()
     else:
         axes[2].semilogx([r["tokens"] for r in pre], [r["achieved_tflops"] for r in pre], marker="o")
-        axes[2].set(xlabel="prompt length", ylabel="TFLOP/s", title="Prefill throughput (no --gpu peak)")
+        axes[2].set(xlabel="Prompt length (tokens)", ylabel="Trillion operations per second", title="Prefill throughput (no --gpu peak)")
     for ax in (axes[0], axes[2]):  # label the measured prompt lengths, not matplotlib's crowded log ticks
         ax.set_xticks([r["tokens"] for r in pre], [str(r["tokens"]) for r in pre], rotation=45)
         ax.set_xticks([], minor=True)
-    fig.suptitle(f"S1 prefill vs decode — {args.model_dir.name}, {info.name}")
+    fig.suptitle(f"Study S1: reading vs generating, with a KV cache ({args.model_dir.name} on {info.name})")
     fig.tight_layout()
     png_path = out_dir / f"s1_{tag}.png"
     fig.savefig(png_path, dpi=120)

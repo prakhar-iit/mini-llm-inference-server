@@ -240,23 +240,23 @@ def main() -> None:
         return
     if pressure:
         fig, (a, b, c, d) = plt.subplots(1, 4, figsize=(21, 4.2))
-        names = [f"{r['fraction']:g}" for r in pressure]
-        d.bar(names, [r["decode_s"] for r in pressure], label="decode")
+        names = [f"{r['fraction']:.3g}" for r in pressure]
+        d.bar(names, [r["decode_s"] for r in pressure], label="generating (decode)")
         d.bar(names, [r["prefill_s"] for r in pressure], bottom=[r["decode_s"] for r in pressure],
-              label="prefill (recomputation included)")
-        d.set(xlabel="pool size", ylabel="engine time (s)", title="Prefill vs decode")
+              label="reading prompts (prefill), redone work included")
+        d.set(xlabel="KV memory (share of the full amount)", ylabel="Total time (seconds)", title="Where the time goes")
         d.legend()
         fr = [r["fraction"] for r in pressure]
         a.plot(fr, [r["output_tok_s"] for r in pressure], marker="o")
-        a.set(xscale="log", xlabel="pool size (share of part A's)", ylabel="output tok/s", title="Throughput")
-        b.plot(fr, [r["preemptions"] for r in pressure], marker="o", label="preemptions")
+        a.set(xscale="log", xlabel="KV memory (share of the full amount)", ylabel="Total speed (tokens per second)", title="Speed as memory shrinks")
+        b.plot(fr, [r["preemptions"] for r in pressure], marker="o", label="times a request was paused")
         b.plot(fr, [r["recomputed_tokens"] / max(1, args.prompt_len) for r in pressure], marker="s",
-               label="recomputed tokens ÷ prompt length")
-        b.set(xscale="log", xlabel="pool size", title="Preemption")
+               label="work redone (in prompts' worth)")
+        b.set(xscale="log", xlabel="KV memory (share of the full amount)", ylabel="Count", title="Requests paused and restarted")
         b.legend()
-        c.plot(fr, [r["ttft_p99_s"] * 1e3 for r in pressure], marker="o", label="TTFT p99 (ms)")
-        c.plot(fr, [r["itl_p99_ms"] for r in pressure], marker="s", label="ITL p99 (ms)")
-        c.set(xscale="log", yscale="log", xlabel="pool size", title="Latency cliff")
+        c.plot(fr, [r["ttft_p99_s"] * 1e3 for r in pressure], marker="o", label="time to first token, slowest 1%")
+        c.plot(fr, [r["itl_p99_ms"] for r in pressure], marker="s", label="pause between tokens, slowest 1%")
+        c.set(xscale="log", yscale="log", xlabel="KV memory (share of the full amount)", ylabel="Time (ms)", title="Delays as memory shrinks")
         c.legend()
         fig.tight_layout()
         fig.savefig(RESULTS / f"s5_{tag}.png", dpi=120)

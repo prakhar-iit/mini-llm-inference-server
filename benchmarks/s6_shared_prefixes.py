@@ -161,21 +161,21 @@ def main() -> None:
     fig, (a, b, c) = plt.subplots(1, 3, figsize=(17, 4.2))
     if rows_a:
         fr = [r["fraction"] for r in rows_a]
-        a.plot(fr, [r["ttft_off_ms"] for r in rows_a], marker="o", label="caching off")
-        a.plot(fr, [r["ttft_on_ms"] for r in rows_a], marker="o", label="caching on")
-        a.plot(fr, [rows_a[0]["ttft_off_ms"] * (1 - f) for f in fr], linestyle="--", color="gray", label="∝ 1 − f")
-        a.set(xlabel="shared-prefix fraction", ylabel="TTFT (ms)", title="Part A: TTFT vs shared fraction")
+        a.plot(fr, [r["ttft_off_ms"] for r in rows_a], marker="o", label="without prefix cache")
+        a.plot(fr, [r["ttft_on_ms"] for r in rows_a], marker="o", label="with prefix cache")
+        a.plot(fr, [rows_a[0]["ttft_off_ms"] * (1 - f) for f in fr], linestyle="--", color="gray", label="best possible")
+        a.set(xlabel="Share of the prompt that repeats", ylabel="Time to first token (ms)", title="Prompts that share a beginning")
         a.legend()
     if rows_b:
         for mode in ("off", "on"):
             mine = [r for r in rows_b if r["mode"] == mode]
-            b.scatter([r["prompt_tokens"] for r in mine], [r["ttft_ms"] for r in mine], s=8, label=f"caching {mode}")
-        b.set(xlabel="turn prompt tokens (history)", ylabel="TTFT (ms)", title="Part B: workload C turns")
+            b.scatter([r["prompt_tokens"] for r in mine], [r["ttft_ms"] for r in mine], s=8, label={"off": "without prefix cache", "on": "with prefix cache"}[mode])
+        b.set(xlabel="Conversation length so far (tokens)", ylabel="Time to first token (ms)", title="Agent conversations, one dot per turn")
         b.legend()
         tot = {k: [sum(r[k] for r in rows_b if r["mode"] == m) / 1e3 for m in ("off", "on")] for k in ("ttft_ms", "decode_ms")}
-        c.bar(["caching off", "caching on"], tot["ttft_ms"], width=0.5, label="prefill (TTFT)")
-        c.bar(["caching off", "caching on"], tot["decode_ms"], bottom=tot["ttft_ms"], width=0.5, label="decode")
-        c.set(ylabel="total time, all turns (s)", title="Part B: prefill vs decode")
+        c.bar(["Without prefix cache", "With prefix cache"], tot["ttft_ms"], width=0.5, label="reading prompts (prefill)")
+        c.bar(["Without prefix cache", "With prefix cache"], tot["decode_ms"], bottom=tot["ttft_ms"], width=0.5, label="generating (decode)")
+        c.set(ylabel="Total time, all turns (seconds)", title="Agent conversations: where the time goes")
         c.legend()
     fig.tight_layout()
     fig.savefig(RESULTS / f"s6_{tag}.png", dpi=120)
