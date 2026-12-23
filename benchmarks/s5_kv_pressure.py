@@ -1,10 +1,12 @@
 """S5 — KV pressure: contiguous slots (M4) vs a paged pool (M5), in-process (no server) to isolate the engine.
 
+Two runs, each on its own milestone's code: `--layout contiguous` on M4 first, then the default `--layout paged` on M5,
+which reads M4's results and writes both to the CSVs.
+
 Part A, memory at a fixed KV budget: workload-B-shaped requests (100-token prompts, outputs uniform between
 --out-min and --out-max), all queued at once.
   - Contiguous (M4) reserves max_model_len per request, so it runs budget ÷ (max_model_len × KV bytes/token)
-    requests at a time, whatever their real length. That count is exact arithmetic; the run below with the
-    batch capped at that count reproduces its concurrency on the same engine.
+    requests at a time, whatever their real length.
   - Paged (M5) holds ceil(tokens / 16) blocks per request. Measured: running requests per decode step, the
     share of held block slots that hold a real token (the rest is the half-filled last block), throughput.
 Part B, pressure: the same requests with the pool shrunk step by step. Once a decode step finds no free block,
@@ -13,7 +15,10 @@ latency show the cliff.
 Part C, kernels (M5b/M5c, GPU): decode step time at batch × context for the torch reference, FlashInfer and
 flash-attn on the same pages, and M4's contiguous slots. Backends that aren't built yet are reported as skipped.
 
-    python benchmarks/s5_kv_pressure.py --model-dir models/Llama-3.1-8B --kv-gb 8 --gpu h100
+    PYTHONPATH=../minillm-m4/src python benchmarks/s5_kv_pressure.py --layout contiguous \\
+        --model-dir models/Llama-3.1-8B --kv-gb 8 --gpu h100
+    PYTHONPATH=../minillm-m5/src python benchmarks/s5_kv_pressure.py --model-dir models/Llama-3.1-8B --kv-gb 8 --gpu h100
+    (smoke run: both commands with these sizes)
     python benchmarks/s5_kv_pressure.py --model-dir models/Llama-3.1-8B --kv-gb 0.25 --max-model-len 2048 \\
         --requests 32 --out-max 256 --fractions 1,0.5,0.25,0.125 --batches 1,8 --contexts 256,1024  # smoke run
 """
@@ -22,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import random
 import statistics
 import sys
@@ -31,17 +37,23 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engine_check  # noqa: E402
 import per_request  # noqa: E402
 from s1_prefill_decode import GPUS, CostModel, sync  # noqa: E402
 
 from minillm.attention import get_backend  # noqa: E402
-from minillm.cache.contiguous import KVCache  # noqa: E402
-from minillm.cache.paged import BLOCK_SIZE, PagedKVCache  # noqa: E402
-from minillm.cache.slot import SlotKVCache  # noqa: E402
 from minillm.device import select_device  # noqa: E402
 from minillm.engine.core import EngineCore  # noqa: E402
 from minillm.engine.protocol import AddRequest  # noqa: E402
 from minillm.model.loader import load_model  # noqa: E402
+
+try:
+    from minillm.cache.contiguous import KVCache  # noqa: E402
+    from minillm.cache.paged import BLOCK_SIZE, PagedKVCache  # noqa: E402
+except ModuleNotFoundError:  # M4: the caches lived in model/kv_cache.py, and there was no paged one
+    from minillm.model.kv_cache import KVCache, SlotKVCache  # noqa: E402
+
+    BLOCK_SIZE = 16
 
 REPO = Path(__file__).resolve().parent.parent
 RESULTS = REPO / "results"
@@ -52,11 +64,12 @@ def pct(xs: list[float], p: float) -> float:
     return xs[min(len(xs) - 1, max(0, round(p / 100 * len(xs)) - 1))]
 
 
-def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int, group: str, requests: list[dict]) -> dict:
+def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int | None, group: str, requests: list[dict]) -> dict:
     """All requests queued at t=0, run to completion. Token times are taken as each step returns.
     Each request's own timings are appended to `requests`."""
-    core = EngineCore(model, max_model_len, step_log=True, max_batch_size=max_seqs, num_kv_blocks=num_blocks,
-                      max_num_batched_tokens=max(8192, max_model_len))
+    paged = {} if num_blocks is None else {"num_kv_blocks": num_blocks}  # M4 reserves max_seqs slots instead
+    core = EngineCore(model, max_model_len, step_log=True, max_batch_size=max_seqs,
+                      max_num_batched_tokens=max(8192, max_model_len), **paged)
     for i, (prompt, n) in enumerate(specs):
         core.add_request(AddRequest(f"r{i}", prompt, n, ignore_eos=True))
     times: dict[str, list[int]] = {}
@@ -74,19 +87,20 @@ def run(model, specs, max_model_len: int, max_seqs: int, num_blocks: int, group:
                 requests.append(per_request.row(group, t["queued"], t["scheduled"], t["first_token"], t["finished"],
                                                 len(times[o.req_id])))
     wall = (time.perf_counter_ns() - t0) / 1e9
-    core.check_blocks()  # R3 after every run
+    if paged:
+        core.check_blocks()  # R3 after every run
     log = core.step_log
     decode = [r for r in log if r.prefill_tokens == 0]
     itl = [(b - a) / 1e9 for ts in times.values() for a, b in zip(ts, ts[1:])]
     out_tokens = sum(n for _, n in specs)
     prompt_tokens = sum(len(p) for p, _ in specs)
-    held = [r.kv_tokens_used / (r.kv_blocks_used * BLOCK_SIZE) for r in decode if r.kv_blocks_used]
+    held = [r.kv_tokens_used / (r.kv_blocks_used * BLOCK_SIZE) for r in decode if r.kv_blocks_used] if paged else []
     return {
         "max_seqs": max_seqs, "num_blocks": num_blocks, "wall_s": wall, "output_tok_s": out_tokens / wall,
         "mean_running": statistics.fmean(r.num_seqs for r in decode), "max_running": max(r.num_seqs for r in decode),
         "block_fill": statistics.fmean(held) if held else None,
-        "peak_blocks_used": max(r.kv_blocks_used for r in log),
-        "preemptions": sum(r.num_preempted for r in log),
+        "peak_blocks_used": max(r.kv_blocks_used for r in log) if paged else None,
+        "preemptions": sum(r.num_preempted for r in log) if paged else 0,
         "recomputed_tokens": sum(r.prefill_tokens for r in log) - prompt_tokens,
         "ttft_p50_s": pct(list(first.values()), 50) / 1e9, "ttft_p99_s": pct(list(first.values()), 99) / 1e9,
         "prefill_s": sum(r.duration_ns for r in log if r.prefill_tokens) / 1e9,
@@ -188,9 +202,11 @@ def main() -> None:
     ap.add_argument("--batches", default="1,8,32")
     ap.add_argument("--contexts", default="512,4096")
     ap.add_argument("--decode-steps", type=int, default=16)
-    ap.add_argument("--skip", default="", help="comma-separated parts to skip: a,b,c")
+    ap.add_argument("--skip", default="", help="comma-separated parts to skip: a,b,c, or m4 for M4's half")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--layout", default="paged", choices=["contiguous", "paged"], help="contiguous: M4's half, run first")
+    ap.add_argument("--any-engine", action="store_true", help="skip the check that minillm is this study's milestone")
     args = ap.parse_args()
 
     info = select_device(args.device)
@@ -201,7 +217,20 @@ def main() -> None:
     skip = set(args.skip.split(","))
     bpt = KVCache.bytes_per_token(cfg, info.dtype)
     budget = int(args.kv_gb * 2**30)
-    blocks = PagedKVCache.blocks_for_bytes(cfg, info.dtype, budget)
+    on_m4 = args.layout == "contiguous"
+    if not args.any_engine:
+        engine_check.require("S5", "m4" if on_m4 else "m5", tag)
+    blocks = None if on_m4 else PagedKVCache.blocks_for_bytes(cfg, info.dtype, budget)
+    setup = {k: str(getattr(args, k)) for k in ("model_dir", "kv_gb", "max_model_len", "requests", "prompt_len", "out_min",
+                                                "out_max", "batches", "contexts", "decode_steps", "seed")}
+    m4_file = RESULTS / f"s5_{tag}_m4.json"
+    m4 = {}
+    if not on_m4 and not {"a", "c"} <= skip and "m4" not in skip:
+        if not m4_file.exists():
+            raise SystemExit(f"{m4_file} is missing: run --layout contiguous on M4 first (or --skip m4)")
+        m4 = json.loads(m4_file.read_text())
+        if m4["setup"] != setup:
+            raise SystemExit(f"{m4_file} was measured with different settings: {m4['setup']}")
     rng = random.Random(args.seed)
     specs = [([rng.randrange(3, cfg.vocab_size) for _ in range(args.prompt_len)], rng.randint(args.out_min, args.out_max))
              for _ in range(args.requests)]
@@ -210,26 +239,29 @@ def main() -> None:
     if "a" not in skip:
         slots = budget // (args.max_model_len * bpt)
         mean_len = args.prompt_len + (args.out_min + args.out_max) / 2
-        print(f"S5 part A on {info.name}: {args.kv_gb} GiB of KV = {blocks} blocks = {blocks * BLOCK_SIZE} tokens "
-              f"({bpt // 1024} KB/token)")
+        print(f"S5 part A on {info.name}: {args.kv_gb} GiB of KV = {budget // bpt} tokens ({bpt // 1024} KB/token)")
         print(f"  contiguous: {slots} slots of {args.max_model_len} tokens; a request averages ~{mean_len:.0f} tokens, "
               f"so ~{mean_len / args.max_model_len:.1%} of the reservation holds real tokens")
         if slots < 1:
             raise SystemExit("budget too small for one contiguous slot: raise --kv-gb or lower --max-model-len")
-        rows, requests = [], []
-        for mode, max_seqs in (("contiguous-equivalent", slots), ("paged", args.max_seqs)):
-            r = {"mode": mode, **run(model, specs, args.max_model_len, max_seqs, blocks, mode, requests)}
-            rows.append(r)
-            print(f"  {mode:<22} running mean {r['mean_running']:6.1f} max {r['max_running']:4d}  "
+        rows, requests = ([m4["memory"]], m4["requests"]) if m4 else ([], [])
+        rows.append({"mode": args.layout, **run(model, specs, args.max_model_len, slots if on_m4 else args.max_seqs, blocks,
+                                                args.layout, requests)})
+        for r in rows:
+            print(f"  {r['mode']:<22} running mean {r['mean_running']:6.1f} max {r['max_running']:4d}  "
                   f"{r['output_tok_s']:8.1f} tok/s  preemptions {r['preemptions']}"
                   + f"  prefill {r['prefill_s']:.1f} s  decode {r['decode_s']:.1f} s"
                   + (f"  block fill {r['block_fill']:.1%}" if r["block_fill"] else ""))
-        print(f"  paged / contiguous throughput: {rows[1]['output_tok_s'] / rows[0]['output_tok_s']:.2f}×")
-        write_csv(RESULTS / f"s5_{tag}_memory.csv", rows)
-        per_request.write(RESULTS / f"s5_{tag}_memory_requests.csv", requests)
+        if on_m4:
+            m4 = {"memory": rows[0], "requests": requests}
+        else:
+            if len(rows) == 2:
+                print(f"  paged / contiguous throughput: {rows[1]['output_tok_s'] / rows[0]['output_tok_s']:.2f}×")
+            write_csv(RESULTS / f"s5_{tag}_memory.csv", rows)
+            per_request.write(RESULTS / f"s5_{tag}_memory_requests.csv", requests)
 
     pressure, requests = [], []
-    if "b" not in skip:
+    if "b" not in skip and not on_m4:
         print(f"S5 part B: shrink the pool ({args.requests} requests, cap {args.max_seqs} running)")
         need = -(-(args.prompt_len + args.out_max) // BLOCK_SIZE)
         for frac in (float(x) for x in args.fractions.split(",")):
@@ -243,13 +275,13 @@ def main() -> None:
         write_csv(RESULTS / f"s5_{tag}_pressure.csv", pressure)
         per_request.write(RESULTS / f"s5_{tag}_pressure_requests.csv", requests)
 
-    kernels = []
+    kernels = [] if on_m4 else m4.get("kernels", [])
     if "c" not in skip:
         print("S5 part C: decode step time by backend (ms)")
         cost = CostModel(model)
         layers = [layer.self_attn for layer in model.model.layers]
         original = layers[0].backend
-        for name in ["contiguous"] + args.backends.split(","):
+        for name in ["contiguous"] if on_m4 else args.backends.split(","):
             for b in (int(x) for x in args.batches.split(",")):
                 for ctx in (int(x) for x in args.contexts.split(",")):
                     try:
@@ -274,9 +306,12 @@ def main() -> None:
                 else:
                     continue
                 break
-        if kernels:
+        if kernels and not on_m4:
             write_csv(RESULTS / f"s5_{tag}_kernels.csv", kernels)
 
+    if on_m4:
+        m4_file.write_text(json.dumps({"setup": setup, **m4, "kernels": kernels}))
+        print(f"  saved {m4_file.name}; now run --layout paged on M5")
     if pressure:
         plot(pressure, args.prompt_len, RESULTS / f"s5_{tag}.png")
 

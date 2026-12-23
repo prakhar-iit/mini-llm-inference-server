@@ -17,6 +17,7 @@ import math
 import statistics
 from pathlib import Path
 
+from crosscheck import checks
 from gpu_use import GPUS, SHAPES, Cost, counters, log, phases
 from names import ENGINES, MEANS, STUDIES
 
@@ -91,6 +92,38 @@ def repeats(path: Path, x: str, title: str, caption: str, names, phases: dict) -
     return [{"title": title, "caption": caption, "views": [boxes(n, x, pick(ph), "ms", "ms", color=c, unit_of="timings") for ph, (n, c) in phases.items()]}]
 
 
+def by_length(path: Path, x: str, use, names: dict, caption: str) -> list[dict]:
+    """TTFT, time per token, MFU and MBU against text length, one box per length, from every repeated timing.
+    `use(phase, tokens, seconds)` gives {compute, bandwidth}."""
+    rows = read(path) if path.exists() else []
+    if not rows:
+        return []
+    for r in rows:
+        r.update({k: v and v * 100 for k, v in use(r["phase"], r["group"], r["ms"] / 1e3).items()})
+    lens = list(dict.fromkeys(r["group"] for r in rows))
+    pick = lambda ph: {f"{n:,.0f}": [r for r in rows if r["group"] == n and r["phase"] == ph] for n in lens}  # noqa: E731
+    views = [boxes(name, x, pick(ph), "ms", "ms", color=c, unit_of="timings") for ph, (name, c) in names.items()]
+    for key, label, how in (("compute", "MFU", "Compute utilization (MFU)"), ("bandwidth", "MBU", "Memory bandwidth utilization (MBU)")):
+        views += [boxes(f"{label}, {'every step' if ph == 'step' else ph}", x, pick(ph), key, "% of the GPU's peak", color=c, note=HOW[how], unit_of="timings")
+                  for ph, (_, c) in names.items()]
+    return [{"title": "How text length changes speed and GPU use", "caption": caption, "views": views}]
+
+
+def memory_chart(path: Path, x: str, label, phases: dict, caption: str) -> list[dict]:
+    """Peak GPU memory per group, one view per phase: weights, KV cache, everything else."""
+    rows = read(path) if path.exists() else []
+    if not rows:
+        return []
+    views = []
+    for ph, name in phases.items():
+        mine = [r for r in rows if r["phase"] == ph]
+        views.append(view(f"Memory in {name}", x, [label(r["group"]) for r in mine], [("model weights", [r["weights_gb"] for r in mine]),
+                          ("KV cache holding text", [r["kv_gb"] for r in mine]), ("working space and unused KV", [r["other_gb"] for r in mine])], "GB", "stack"))
+        views.append(view(f"KV cache in {name}", x, [label(r["group"]) for r in mine], [("KV cache holding text", [r["kv_gb"] * 1e3 for r in mine])], "MB", colors=[1]))
+    return [{"title": "GPU memory by phase", "views": [v for v in views if any(any(s["values"]) for s in v["series"])],
+             "caption": caption + " Largest amount at any moment of the phase, as counted by PyTorch. Unused KV is memory an engine reserved but has not filled."}]
+
+
 def by_group(path: Path, names: dict) -> dict:
     """A per-request CSV as {display name: rows}, in the order of `names`; empty if the run did not save one."""
     rows = read(path) if path.exists() else []
@@ -135,9 +168,9 @@ METRICS = [  # name, what it tells you, how it is calculated, better
 CAPTIONS = {
     "M": ["The GPU's view: totals for the whole run, with the same requests sent to every engine at once. These are not what one "
           "user waits; Figure 2 shows that."],
-    "S0": ["Time to generate one token when the whole text is reread every time (median of repeated runs), and the total time to "
+    "S0": ["Fixed text lengths of random text. Time to generate one token when the whole text is reread every time (median of repeated runs), and the total time to "
            "generate a short answer (one run)."],
-    "S1": ["The same text lengths with and without the KV cache. Times are medians of repeated runs."],
+    "S1": ["The same fixed text lengths with and without the KV cache, using random text. Times are medians of repeated runs."],
     "S2": ["One request at a time on the web server, as requests arrive faster. The queue, prefill and decode split and the wait "
            "are averages; time to first token shows the median and the slowest 1%."],
     "S3": ["Requests with equal prompts run together in one batch. A decode step gives every request one token; its time is the "
@@ -220,10 +253,16 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         "metrics": {"gain": True, "head": ["Text length", "Time to first token (prefill)", "Each later token (decode)", "Decode vs no cache"],
                     "rows": [[f"{n:,} tokens", g(ttft1[n], " ms"), g(itl1[n], " ms"), times(step0[n], itl1[n]) + " faster"] for n in lens]}}
 
-    out["S0"]["charts"] += repeats(f("s0", "_reps"), "text length (tokens)", "How steady the timings are", "Every repeated timing at each text length.",
-                                   lambda k: f"{k:,.0f}", {"step": ("Time per token", 0)})
-    out["S1"]["charts"] += repeats(f("s1", "_reps"), "prompt length (tokens)", "How steady the timings are", "Every repeated prefill and every decode step at each prompt length.",
-                                   lambda k: f"{k:,.0f}", {"prefill": ("Prefill", 0), "decode": ("Decode, one step", 1)})
+    c = Cost(model, gpu)
+    out["S0"]["charts"] += by_length(f("s0", "_reps"), "text length (tokens)", lambda ph, n, s: c.prefill(c.read_flops(n, all_logits=True), s, 1),
+                                     {"step": ("Time per token", 0)}, "Every repeated timing at each text length.")
+    out["S1"]["charts"] += by_length(f("s1", "_reps"), "prompt length (tokens)",
+                                     lambda ph, n, s: c.prefill(c.read_flops(n), s, 1, n) if ph == "prefill" else c.decode(1, 1, n, s),
+                                     {"prefill": ("TTFT (prefill)", 0), "decode": ("Time per token (decode)", 1)},
+                                     "One request at a time, so TTFT is prefill alone and TPOT is one decode step. Every repeat at each prompt length.")
+    tokens = lambda k: f"{k:,.0f}"  # noqa: E731
+    out["S0"]["charts"] += memory_chart(f("s0", "_memory"), "text length (tokens)", tokens, {"step": "every step"}, "One request; no KV cache is kept.")
+    out["S1"]["charts"] += memory_chart(f("s1", "_memory"), "prompt length (tokens)", tokens, {"prefill": "prefill", "decode": "decode"}, "One request, answer of 16 tokens.")
 
     raw = read(f("s2"))
     s2: dict = {}
@@ -311,30 +350,33 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     mem, pr, ker = read(f("s5", "_memory")), read(f("s5", "_pressure")), read(f("s5", "_kernels"))
     fa = f("s5", "-fa_kernels")
     ker += [r for r in read(fa) if r["backend"] == "flash_attn"] if fa.exists() else []
+    # Runs before engine_check.py measured both layouts on the newest engine, prefix cache on (words["checks"] says so).
+    real_m4 = mem[0]["mode"] == "contiguous"
+    layouts = ["Reserved (M4)", "Paged (M5)"] if real_m4 else ["Reserved (M4 imitation)", "Paged (M6 code)"]
     shapes = list(dict.fromkeys((int(r["batch"]), int(r["context"])) for r in ker))
-    nice = {"contiguous": "M4 contiguous", "torch_ref": "M5 reference", "flashinfer": "FlashInfer", "flash_attn": "flash-attn"}
+    nice = {"contiguous": "M4 contiguous" if real_m4 else "contiguous slots", "torch_ref": "simple reference", "flashinfer": "FlashInfer", "flash_attn": "flash-attn"}
     kv = {(r["backend"], int(r["batch"]), int(r["context"])): r["step_ms"] for r in ker}
     pool = [f"{r['fraction'] * 100:.3g}%" for r in pr]
     kernel_views = [view(f"{x} request{'s' if x > 1 else ''}, {c:,} tokens each", "attention kernel", [n for k, n in nice.items() if (k, x, c) in kv],
                          [("decode step", [kv[k, x, c] for k in nice if (k, x, c) in kv])], "ms") for x, c in shapes]
     out["S5"] = {"charts": [
         {"title": "Same KV memory: reserved vs paged", "views": [
-            view("Output throughput", "memory layout", ["Reserved (M4)", "Paged (M5)"], [("output throughput", col(mem, "output_tok_s"))], "tokens/s"),
-            view("Requests at once", "memory layout", ["Reserved (M4)", "Paged (M5)"], [("average running", col(mem, "mean_running"))], "requests"),
-            view("Prefill vs decode", "memory layout", ["Reserved (M4)", "Paged (M5)"], [("reading prompts (prefill)", col(mem, "prefill_s")), ("generating (decode)", col(mem, "decode_s"))], "s", "stack")]},
+            view("Output throughput", "memory layout", layouts, [("output throughput", col(mem, "output_tok_s"))], "tokens/s"),
+            view("Requests at once", "memory layout", layouts, [("average running", col(mem, "mean_running"))], "requests"),
+            view("Prefill vs decode", "memory layout", layouts, [("reading prompts (prefill)", col(mem, "prefill_s")), ("generating (decode)", col(mem, "decode_s"))], "s", "stack")]},
         {"title": "Shrinking the KV memory", "views": [
             view("Output throughput", "KV memory (share of 1 GB)", pool, [("output throughput", col(pr, "output_tok_s"))], "tokens/s", "line"),
             view("Prefill vs decode", "KV memory (share of 1 GB)", pool, [("prefill, redone work included", col(pr, "prefill_s")), ("generating (decode)", col(pr, "decode_s"))], "s", "stack"),
             view("Preemptions", "KV memory (share of 1 GB)", pool, [("preemptions", col(pr, "preemptions"))], "requests paused and restarted"),
             view("Time to first token (p99)", "KV memory (share of 1 GB)", pool, [("time to first token", col(pr, "ttft_p99_s"))], "s", "line")]},
         {"title": "One decode step by attention kernel", "views": kernel_views[::-1]}],
-        "metrics": {"gain": True, "head": ["Metric", "Reserved (M4)", "Paged (M5)", "Paged ÷ reserved"],
+        "metrics": {"gain": True, "head": ["Metric", *layouts, "Paged ÷ reserved"],
                     "rows": [[n, g(mem[0][k], u), g(mem[1][k], u), f"{mem[1][k] / mem[0][k]:.2f}×" if mem[0][k] else "–"] for n, k, u in
                              (("Output throughput", "output_tok_s", " tok/s"), ("Requests running, average", "mean_running", ""), ("TTFT, median", "ttft_p50_s", " s"),
                               ("TTFT, p99", "ttft_p99_s", " s"), ("ITL, median", "itl_p50_ms", " ms"), ("Prefill, total", "prefill_s", " s"),
                               ("Decode, total", "decode_s", " s"), ("Preemptions (paused and restarted)", "preemptions", ""))]}}
 
-    each = by_group(f("s5", "_memory_requests"), {"contiguous-equivalent": "Reserved (M4)", "paged": "Paged (M5)"})
+    each = by_group(f("s5", "_memory_requests"), {mem[0]["mode"]: layouts[0], "paged": layouts[1]})
     if each:
         out["S5"]["charts"].insert(0, {"title": "How each phase varies from request to request", "caption": "Every request with the same amount of KV memory, reserved up front or handed out in pages.", "views": [
             boxes("Prefill per request", "memory layout", each, "prefill_s", "s", note=P1),
@@ -377,6 +419,9 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
         view("Total prefill and decode", "engine", names, [("reading prompts (prefill)", col(lad, "prefill_s")), ("generating (decode)", col(lad, "decode_s"))], "s",
              log=True, note="Log scale: each gridline is 10 times the one below, so that both phases stay readable. Compare the numbers, not the bar heights."),
     ]}
+    sent = json.loads((res / f"ladder_{tag}_workload.json").read_text())
+    prompt = statistics.fmean(len(r["prompt"]) for r in sent)
+    ladder_text = f"{prompt:.0f} tokens on average, or about {prompt + statistics.fmean(r['output'] for r in sent) / 2:.0f} counting the answer so far. "
     mine = by_group(f("ladder", "_requests"), {r["engine"]: n for r, n in zip(lad, names)})
     user = {"title": "What one request experienced", "views": [
         boxes("Prefill per request", "engine", mine, "prefill_s", "s", note=P1, log=True),
@@ -390,7 +435,8 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
     ] if mine else [
         view("Time to first token (TTFT)", "engine", names, [("average time to first token (TTFT)", col(lad, "ttft_mean_ms", 1e-3))], "s", note="All requests arrive at once, so TTFT is mostly waiting in the queue."),
         view("Time per output token (TPOT)", "engine", names, [("average time per token (TPOT)", col(lad, "tpot_mean_ms"))], "ms", note="Time per token as one user sees it. Engines that run more requests at once share the GPU between them.")],
-        "caption": "The user's view: one value per request, for the same run as Figure 1. " + ("" if mine else "Averages only: this run did not save each request's own timings, so the spread is unknown.")}
+        "caption": f"The user's view: one value per request, for the same run as Figure 1. Real prompts, {ladder_text} "
+                   "M0 rereads all of it for every token, so its TPOT belongs to that length; compare it with S0 at the same length, not at 512 or 2,048. " + ("" if mine else "Averages only: this run did not save each request's own timings, so the spread is unknown.")}
     gains = {"gain": True, "head": ["Engine", "Name", "Output throughput", "Average TTFT", "Average TPOT", "Throughput vs previous", "Throughput vs M0"],
              "rows": [[n.split("\n")[0], n.split("\n")[1], g(r["tok_s"], " tok/s"), g(r["ttft_mean_ms"] / 1e3, " s"), g(r["tpot_mean_ms"], " ms"),
                        f"{r['tok_s'] / lad[i - 1]['tok_s']:.2f}×" if i else "–", f"{r['tok_s'] / lad[0]['tok_s']:.1f}×"]
@@ -410,10 +456,19 @@ def build(res: Path, tag: str, words: dict, model: str, gpu: str) -> dict:
             chart["caption"] = caption
         out[k]["charts"] += gpu_charts(k, uses, logs[k])
     studies = [{"id": k.lower(), "nav": f"{k} {STUDIES[k]}", **words[k], **out[k], "title": f"{k}: {STUDIES[k]}"} for k in out]
+    ran = [[r["study"], r["expected"].upper(), f"{r['ran'].upper()}, commit {r['commit']}", "yes"] for r in read(f("engines"))] if f("engines").exists() else words["checks"]["ran"]
+    cross = checks(res, tag)
+    agree = {"engines": {"head": ["Study", "Engine it should measure", "Code it ran", "Same?"], "rows": ran},
+             "cross": {"head": ["Number measured twice", "First test", "Second test", "Difference", "Within 5%?"],
+                       "rows": [[r["check"], f"{r['first']}: {g(r['first_value'], ' ' + r['unit'])}", f"{r['second']}: {g(r['second_value'], ' ' + r['unit'])}",
+                                 f"{r['gap']:+.1%}", "yes" if r["agree"] == "yes" else "NO"] for r in sorted(cross, key=lambda r: r["agree"] == "yes")]},
+             "summary": f"{sum(r['agree'] == 'yes' for r in cross)} of {len(cross)} pairs agree. For restarted requests, the first number must not be below the second.",
+             "known": words["checks"]["known"]}
     guide = {"metrics": {"head": ["Metric", "What it tells you", "How it is calculated", "Better"], "rows": METRICS},
              "engines": {"head": ["Engine", "Name", "What it adds to the one before"], "rows": [[engine_label(k).split("\n")[0], ENGINES[k], v] for k, v in MEANS.items()]},
              "test": words["test"], "example": words["example"]}
-    return {"guide": guide, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
+    hero_memory = memory_chart(f("ladder", "_memory"), "engine", engine_label, {"prefill": "prefill", "decode": "decode"}, "Every engine in Figure 1, over the whole run.")
+    return {"heroMemory": (hero_memory or [None])[0], "guide": guide, "checks": agree, "heroGpu": (gpu_charts("M", uses, logs["M"]) or [None])[0], **{k: words[k] for k in ("headline", "intro", "caveat", "next")}, "hero": hero, "user": user, "gains": gains, "studies": studies, "top": top}
 
 
 def main() -> None:

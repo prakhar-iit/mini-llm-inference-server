@@ -31,6 +31,7 @@ from pathlib import Path
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engine_check  # noqa: E402
 import per_request  # noqa: E402
 from s1_prefill_decode import GPUS, CostModel, sync  # noqa: E402
 
@@ -85,6 +86,7 @@ def main() -> None:
     ap.add_argument("--mixed-max", type=int, default=512)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--any-engine", action="store_true", help="skip the check that minillm is this study's milestone")
     args = ap.parse_args()
 
     if hasattr(minillm.engine.core, "Scheduler"):  # M4 and later: continuous batching, so part B would measure no waste
@@ -95,6 +97,8 @@ def main() -> None:
     cost = CostModel(model)
     peak_flops, peak_bw = GPUS[args.gpu] if args.gpu else (None, None)
     tag = args.tag or f"{args.model_dir.name}_{args.gpu or info.device.type}"
+    if not args.any_engine:
+        engine_check.require("S3", "m3", tag)
     decode_step_time(model, 1, 16, 4, info.device)  # warm-up
 
     # ---- Part A ----

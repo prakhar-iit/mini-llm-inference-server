@@ -9,8 +9,9 @@ This script measures:
 Writes results/s0_<tag>.csv and results/s0_<tag>.png. Smoke-run numbers (tiny model, or the 8B on the L4) are for
 checking the shape only; the study's numbers come from the H100 (decision 25).
 
-    python benchmarks/s0_no_cache.py --model-dir models/Llama-3.1-8B
-    python benchmarks/s0_no_cache.py --tiny            # random tiny model, smoke test
+    git worktree add ../minillm-m0 m0   # the study measures M0's own code
+    PYTHONPATH=../minillm-m0/src python benchmarks/s0_no_cache.py --model-dir models/Llama-3.1-8B
+    PYTHONPATH=../minillm-m0/src python benchmarks/s0_no_cache.py --tiny            # random tiny model, smoke test
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ from pathlib import Path
 
 import torch
 
+import engine_check
+import memory
 import per_request
 from minillm.device import select_device
 from minillm.model.config import LlamaConfig
@@ -52,6 +55,17 @@ def time_forward(model, length: int, vocab: int, device: torch.device, reps: int
         sync(device)
         times.append(time.perf_counter() - t0)
     return times
+
+
+@torch.inference_mode()
+def memory_use(model, length: int, vocab: int, device: torch.device) -> list[dict]:
+    """Peak GPU memory of one step over `length` tokens. Not timed."""
+    ids = torch.randint(0, vocab, (1, length), device=device)
+    mem = memory.Memory(model, device)
+    mem.start()
+    model(ids)
+    mem.stop("step", 0)
+    return mem.rows(length)
 
 
 @torch.inference_mode()
@@ -86,6 +100,7 @@ def main() -> None:
     parser.add_argument("--gen-prompt", type=int, default=16, help="prompt length for the cumulative run")
     parser.add_argument("--gen-tokens", type=int, default=256, help="tokens to generate in the cumulative run")
     parser.add_argument("--tag", default=None, help="output name suffix (default: model + device)")
+    parser.add_argument("--any-engine", action="store_true", help="skip the check that minillm is this study's milestone")
     args = parser.parse_args()
 
     info = select_device(args.device)
@@ -95,17 +110,20 @@ def main() -> None:
         model, name = load_model(args.model_dir, info.device, info.dtype), args.model_dir.name
     vocab = model.config.vocab_size
     tag = args.tag or f"{name}_{info.device.type}"
+    if not args.any_engine:
+        engine_check.require("S0", "m0", tag)
     print(f"S0 on {info.name} ({info.device}, {info.dtype}), model={name}")
 
     out_dir = REPO / "results"
     out_dir.mkdir(exist_ok=True)
 
-    step_rows, reps = [], []
+    step_rows, reps, mem = [], [], []
     for length in (int(x) for x in args.lengths.split(",")):
         times = time_forward(model, length, vocab, info.device, args.reps)
         sec = statistics.median(times)
         reps += [{"group": length, "phase": "step", "ms": t * 1e3} for t in times]
         step_rows.append((length, sec))
+        mem += memory_use(model, length, vocab, info.device)
         print(f"  L={length:>6}  TTFT = every step={sec * 1e3:9.2f} ms")
 
     cumulative = time_generation(model, args.gen_prompt, args.gen_tokens, vocab, info.device)
@@ -118,6 +136,7 @@ def main() -> None:
         w.writerows(("step_time", length, sec) for length, sec in step_rows)
         w.writerows(("cumulative", i + 1, sec) for i, sec in enumerate(cumulative))
     per_request.write(out_dir / f"s0_{tag}_reps.csv", reps)
+    memory.write(out_dir / f"s0_{tag}_memory.csv", mem)
     print(f"wrote {csv_path}")
 
     try:

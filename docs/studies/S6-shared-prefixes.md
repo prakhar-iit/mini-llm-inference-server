@@ -11,7 +11,7 @@ tagged) · **Date:**
     many questions), f = 0, 0.25, 0.5, 0.75, 0.9; 8 output tokens. The first request of each point is cold.
   - Part B: 24 workload C sessions (decision 2: shared per-agent-type prefix of ~3.5K tokens, growing history,
     tool outputs between turns), turns interleaved round-robin, each turn appending the real reply.
-- Command(s): `python benchmarks/s6_shared_prefixes.py --model-dir models/Llama-3.1-8B --gpu h100`
+- Command(s): `PYTHONPATH=../minillm-m6/src python benchmarks/s6_shared_prefixes.py --model-dir models/Llama-3.1-8B --gpu h100`
 - Correctness: `tests/test_prefix_cache.py` (fp32 tokens identical with hits, sharing, eviction and resume from
   cache; the hash spec byte for byte) and R3 with refcounts, before measuring.
 

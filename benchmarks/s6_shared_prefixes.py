@@ -8,8 +8,8 @@ Part B, workload C: agent sessions (shared per-agent-type prefix, history growin
 round-robin across sessions, each turn appending the real reply. Every turn after the first should hit its whole
 previous context, and turns of a new session hit its agent type's prefix.
 
-    python benchmarks/s6_shared_prefixes.py --model-dir models/Llama-3.1-8B --gpu h100
-    python benchmarks/s6_shared_prefixes.py --model-dir models/Llama-3.1-8B --prompt-len 1024 --requests 8 \\
+    PYTHONPATH=../minillm-m6/src python benchmarks/s6_shared_prefixes.py --model-dir models/Llama-3.1-8B --gpu h100
+    PYTHONPATH=../minillm-m6/src python benchmarks/s6_shared_prefixes.py --model-dir models/Llama-3.1-8B --prompt-len 1024 --requests 8 \\
         --sessions 6 --agent-scale 0.2 --kv-gb 0.5  # smoke run
 """
 
@@ -24,6 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engine_check  # noqa: E402
 import per_request  # noqa: E402
 from workloads import AgentParams, TokenSource, agent_sessions  # noqa: E402
 
@@ -72,12 +73,15 @@ def main() -> None:
     ap.add_argument("--skip", default="", help="comma-separated parts to skip: a,b")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tag", default=None)
+    ap.add_argument("--any-engine", action="store_true", help="skip the check that minillm is this study's milestone")
     args = ap.parse_args()
 
     info = select_device(args.device)
     model = load_model(args.model_dir, info.device, info.dtype)
     vocab = model.config.vocab_size
     tag = args.tag or f"{args.model_dir.name}_{args.gpu or info.device.type}"
+    if not args.any_engine:
+        engine_check.require("S6", "m6", tag)
     RESULTS.mkdir(exist_ok=True)
     skip = set(args.skip.split(","))
     one(engine(model, args, False), "warmup", [5] * 64, 2)

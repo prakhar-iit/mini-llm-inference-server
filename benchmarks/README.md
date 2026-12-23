@@ -27,6 +27,9 @@ It is cross-checked against `vllm bench serve` in the GPU session (decision 5).
 | `gpu_use.py` | Share of the GPU's peak compute and memory bandwidth used by prefill and decode in every study, from saved results (and S4's `--step-log`); reads the run's DCGM hardware counters when it logged them |
 | `per_request.py` | Writes every request's own queue, prefill, decode, TTFT and TPOT (`*_requests.csv`), for the report's box plots; used by S2, S4, S5 and `ladder.py` |
 | `*_reps.csv` (output) | Every repeated timing of S0, S1, S3 part A (`--prefill-reps`, default 20) and S6 part A, for box plots |
+| `engine_check.py` | Stops a study that would run on the wrong engine version, and records the version it ran in `engines_<tag>.csv` |
+| `crosscheck.py` | Compares numbers that two studies both measured; exits 1 if any pair differs by more than 5% |
+| `memory.py` | Peak GPU memory by phase: weights, KV cache holding text, everything else (`*_memory.csv` from S0, S1 and `ladder.py`) |
 | `names.py` | The names of the milestones and studies and what each engine adds, for every chart and report. Metric definitions and formulas are in `report.py` (`METRICS`) |
 | `report.py`, `report_template.html` | One interactive HTML report from a run's result files, with the written findings from a JSON file |
 | `g2_quality.py` | G2 quality gate (perplexity + GSM8K) with baseline save/check |
@@ -39,8 +42,9 @@ python benchmarks/client.py --base-url http://127.0.0.1:8000 --workload b --toke
 
 ## Standard sweeps
 
-S2, S3 and S4 measure an earlier milestone's engine, so they run it from a git worktree at its tag (`m2`, `m3`, `m4`);
-the commands are in each docstring.
+Every study runs its milestone's own engine from a git worktree at that tag (S0 `m0`, S1 `m1`, S2 `m2`, S3 `m3`, S4 `m3` and
+`m4`, S5 `m4` and `m5`, S6 `m6`) and stops if `minillm` is any other version (`--any-engine` skips the check). The commands are in
+each docstring.
 
 Vary one thing, hold the rest: prompt length (128 → 16K), output length (1 → 2,000), batch/concurrency
 (1 → 64), Poisson arrival rate (up to the latency knee), KV memory budget, shared-prefix fraction (0 → 90%).

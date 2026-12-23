@@ -13,8 +13,8 @@ Two sweeps, batch 1, random token ids:
 Writes results/s1_<tag>.csv and .png. Pass --gpu for MFU/MBU (needs the GPU's peak numbers); on the
 smoke run (tiny config, or the 8B on the L4) the run only checks shapes, and its numbers never go in a write-up.
 
-    python benchmarks/s1_prefill_decode.py --model-dir models/Llama-3.1-8B --gpu l4
-    python benchmarks/s1_prefill_decode.py --model-dir models/Llama-3.1-8B --prompt-lengths 128,512,2048 --decode-tokens 300
+    PYTHONPATH=../minillm-m1/src python benchmarks/s1_prefill_decode.py --model-dir models/Llama-3.1-8B --gpu l4
+    PYTHONPATH=../minillm-m1/src python benchmarks/s1_prefill_decode.py --model-dir models/Llama-3.1-8B --prompt-lengths 128,512,2048 --decode-tokens 300
 """
 
 from __future__ import annotations
@@ -27,6 +27,8 @@ from pathlib import Path
 
 import torch
 
+import engine_check
+import memory
 import per_request
 from gpu_use import GPUS
 from minillm.device import select_device
@@ -93,6 +95,23 @@ def timed_generation(model, prompt_len: int, new_tokens: int, device: torch.devi
     return ttft, steps
 
 
+@torch.inference_mode()
+def memory_use(model, prompt_len: int, new_tokens: int, device: torch.device) -> list[dict]:
+    """Peak GPU memory of the prefill and of the decode steps after it. Not timed."""
+    p = next(model.parameters())
+    per_token = KVCache.bytes_per_token(model.config, p.dtype)
+    ids = torch.randint(0, model.config.vocab_size, (1, prompt_len), device=device)
+    mem = memory.Memory(model, device)
+    mem.start()
+    cache = KVCache(model.config, 1, prompt_len + new_tokens, device, p.dtype)
+    nxt = model(ids, kv_cache=cache, last_only=True)[:, -1].argmax(-1, keepdim=True)
+    mem.stop("prefill", prompt_len * per_token)
+    for i in range(new_tokens - 1):
+        nxt = model(nxt, kv_cache=cache, last_only=True)[:, -1].argmax(-1, keepdim=True)
+        mem.stop("decode", (prompt_len + i + 1) * per_token)
+    return mem.rows(prompt_len)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="S1: prefill vs decode with a KV cache")
     parser.add_argument("--model-dir", type=Path, required=True)
@@ -103,6 +122,7 @@ def main() -> None:
     parser.add_argument("--decode-prompt", type=int, default=128)
     parser.add_argument("--decode-tokens", type=int, default=2000)
     parser.add_argument("--tag", default=None, help="output name suffix (default: model + device)")
+    parser.add_argument("--any-engine", action="store_true", help="skip the check that minillm is this study's milestone")
     args = parser.parse_args()
 
     info = select_device(args.device)
@@ -110,6 +130,8 @@ def main() -> None:
     cost = CostModel(model)
     peak_flops, peak_bw = GPUS[args.gpu] if args.gpu else (None, None)
     tag = args.tag or f"{args.model_dir.name}_{args.gpu or info.device.type}"
+    if not args.any_engine:
+        engine_check.require("S1", "m1", tag)
     print(f"S1 on {info.name} ({info.device}, {info.dtype}), model={args.model_dir.name}")
     print(f"  weights read per decode step: {cost.weight_bytes / 1e9:.2f} GB; "
           f"KV cache: {cost.kv_bytes_per_token / 1024:.0f} KB/token")
@@ -118,7 +140,7 @@ def main() -> None:
 
     timed_generation(model, 64, 4, info.device)  # warm-up
 
-    rows, reps = [], []
+    rows, reps, mem = [], [], []
     print("Sweep A: prefill")
     for n in (int(x) for x in args.prompt_lengths.split(",")):
         ttfts, itls = [], []
@@ -128,6 +150,7 @@ def main() -> None:
             itls.extend(steps)
         ttft, itl = statistics.median(ttfts), statistics.median(itls)
         reps += [{"group": n, "phase": ph, "ms": t * 1e3} for ph, ts in (("prefill", ttfts), ("decode", itls)) for t in ts]
+        mem += memory_use(model, n, 16, info.device)
         tflops = cost.prefill_flops(n) / ttft / 1e12
         mfu = tflops * 1e12 / peak_flops if peak_flops else None
         rows.append({"sweep": "prefill", "tokens": n, "ttft_ms": ttft * 1e3, "itl_ms": itl * 1e3,
@@ -155,6 +178,7 @@ def main() -> None:
         w.writeheader()
         w.writerows(rows)
     per_request.write(out_dir / f"s1_{tag}_reps.csv", reps)
+    memory.write(out_dir / f"s1_{tag}_memory.csv", mem)
     print(f"wrote {csv_path}")
 
     try:

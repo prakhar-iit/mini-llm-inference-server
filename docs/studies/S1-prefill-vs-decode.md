@@ -7,7 +7,9 @@
 - Model / dtype: Llama-3.1-8B, bf16
 - Workload and load: batch 1, random token ids. Sweep A: prompt 128 → 16,384 tokens, 16 output tokens.
   Sweep B: 128-token prompt, 2,000 output tokens. Workloads A and B arrive with the M2 harness.
-- Command(s): `python benchmarks/s1_prefill_decode.py --model-dir models/Llama-3.1-8B --gpu h100`
+- Command(s): `PYTHONPATH=../minillm-m1/src python benchmarks/s1_prefill_decode.py --model-dir models/Llama-3.1-8B --gpu h100`
+  (M1's own code, from a worktree at tag `m1`; also writes every repeat, and peak GPU memory by phase and length:
+  weights, KV cache, working space)
 
 ## Prediction (written before running)
 <!-- Fill in now, while M1 is fresh. Use the plan's formulas and GPU table.

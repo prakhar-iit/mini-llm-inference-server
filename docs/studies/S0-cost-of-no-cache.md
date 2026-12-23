@@ -7,7 +7,8 @@
 - Model / dtype: Llama-3.1-8B, bf16
 - Workload and load: batch 1, random token ids; step time at L = 128 … 4,096; 256 tokens generated from a
   16-token prompt
-- Command(s): `python benchmarks/s0_no_cache.py --model-dir models/Llama-3.1-8B`
+- Command(s): `PYTHONPATH=../minillm-m0/src python benchmarks/s0_no_cache.py --model-dir models/Llama-3.1-8B`
+  (M0's own code, from a worktree at tag `m0`; also writes MFU/MBU inputs per repeat and peak GPU memory per length)
 
 ## Prediction (written before running)
 <!-- Fill in before running. Use the plan's formulas:

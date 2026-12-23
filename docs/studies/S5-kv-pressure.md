@@ -7,12 +7,13 @@
 - Model / dtype: Llama-3.1-8B, bf16
 - Workload: 256 workload-B-shaped requests (100-token prompts, outputs uniform 16–1,000), all queued at once,
   in-process (no server), `max_model_len` 8,192.
-  - Part A: an 8 GiB KV budget. Contiguous = M4's rule (one slot of max_model_len per request), reproduced on the
-    same engine by capping the batch at that slot count; paged = up to 256 running.
+  - Part A: an 8 GiB KV budget. Contiguous = the real M4 (tag `m4`: one slot of max_model_len per request), as many
+    slots as fit the budget; paged = M5 (tag `m5`, no prefix cache), up to 256 running.
   - Part B: the same requests with the pool at 1, ½, ¼, ⅛, 1⁄16 of part A's.
   - Part C (GPU session, after M5b/M5c): decode step time at batch 1/8/32 × context 512/4,096 for M4's contiguous
     slots, the torch reference, FlashInfer and flash-attn on the same pages.
-- Command(s): `python benchmarks/s5_kv_pressure.py --model-dir models/Llama-3.1-8B --kv-gb 8 --gpu h100`
+- Command(s), M4's half first: `PYTHONPATH=../minillm-m4/src python benchmarks/s5_kv_pressure.py --layout contiguous
+  --model-dir models/Llama-3.1-8B --kv-gb 8 --gpu h100`, then `PYTHONPATH=../minillm-m5/src python benchmarks/s5_kv_pressure.py --model-dir models/Llama-3.1-8B --kv-gb 8 --gpu h100`
   (add `--backends torch_ref,flashinfer,flash_attn` once both kernels are installed)
 - Correctness: G0/G1a on paged KV (`tests/test_paged.py`, fp32 exact, preempted requests included), R3 after
   every run (the script checks it too), and in the GPU session `tests/test_kernels.py` (each kernel vs the

@@ -27,6 +27,8 @@ import sys
 import time
 from pathlib import Path
 
+import engine_check
+import memory
 import per_request
 
 REPO = Path(__file__).resolve().parent.parent
@@ -41,22 +43,34 @@ ADDS = {"m0": "no KV cache", "m1": "+ KV cache", "m2": "+ server engine", "m3": 
 class Timed:
     """Wraps the model so greedy_generate's steps can be timed: each loop reads the token back before the next call."""
 
-    def __init__(self, model):
-        self.model, self.calls = model, []
+    def __init__(self, model, mem, kv_per_token: int):
+        self.model, self.calls, self.mem, self.kv_per_token = model, [], mem, kv_per_token
 
     def __getattr__(self, name):
         return getattr(self.model, name)
 
     def __call__(self, *a, **kw):
         self.calls.append(time.monotonic_ns())
-        return self.model(*a, **kw)
+        out = self.model(*a, **kw)
+        first = len(self.calls) == 1
+        self.held = a[0].shape[1] if first else self.held + 1  # tokens in the KV cache, when there is one
+        self.mem.stop("prefill" if first else "decode", self.held * self.kv_per_token)
+        return out
 
 
-def run_loop(model, reqs, generate, device) -> dict:
+def kv_bytes_per_token(model) -> int:
+    cfg = model.config
+    head = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
+    return 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * head * next(model.parameters()).element_size()
+
+
+def run_loop(model, reqs, generate, device, cached: bool) -> dict:
     import torch
 
-    timed, rows, prefill, decode = Timed(model), [], 0, 0
+    mem = memory.Memory(model, device)
+    timed, rows, prefill, decode = Timed(model, mem, kv_bytes_per_token(model) if cached else 0), [], 0, 0
     generate(model, torch.tensor([reqs[0]["prompt"][:32]], device=device), 4)  # warm-up
+    mem.start()
     t0 = time.monotonic_ns()
     for r in reqs:
         timed.calls.clear()
@@ -67,16 +81,16 @@ def run_loop(model, reqs, generate, device) -> dict:
         prefill, decode = prefill + first - start, decode + end - first
         rows.append((start - t0, first - t0, end - t0, r["output"]))
     return {"wall_s": rows[-1][2] / 1e9, "prefill_s": prefill / 1e9, "decode_s": decode / 1e9, "running": 1.0,
-            "rows": rows, "preemptions": 0, "decode_steps": sum(r["output"] - 1 for r in reqs), "prefill_steps": len(reqs), "cached_tokens": 0}
+            "rows": rows, "preemptions": 0, "decode_steps": sum(r["output"] - 1 for r in reqs), "prefill_steps": len(reqs), "cached_tokens": 0,
+            "memory": mem.rows("")}
 
 
 def run_core(model, reqs, tag: str, args) -> dict:
     from minillm.engine.core import EngineCore
     from minillm.engine.protocol import AddRequest
 
-    cfg, kw = model.config, {}
-    head = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
-    per_token = 2 * cfg.num_hidden_layers * cfg.num_key_value_heads * head * next(model.parameters()).element_size()
+    kw = {}
+    per_token = kv_bytes_per_token(model)
     budget = int(args.kv_gb * 2**30)
     if tag in ("m3", "m4"):
         kw["max_batch_size"] = max(1, budget // (per_token * args.max_model_len))
@@ -89,12 +103,18 @@ def run_core(model, reqs, tag: str, args) -> dict:
     while core.has_work():
         core.step()
     core.step_log.clear()
+    mem = memory.Memory(model, next(model.parameters()).device)
+    mem.start()
     t0 = time.monotonic_ns()
     for i, r in enumerate(reqs):
         core.add_request(AddRequest(str(i), r["prompt"], r["output"], ignore_eos=True))
     rows = []
     while core.has_work():
-        for o in core.step().outputs:
+        out = core.step()
+        last = core.step_log[-1]
+        blocks = getattr(last, "kv_blocks_used", 0)  # M5 and later hold whole blocks, shared ones once
+        mem.stop("prefill" if last.prefill_tokens else "decode", (blocks * 16 or last.kv_tokens_used) * per_token)
+        for o in out.outputs:
             if o.finished:
                 t = o.timeline
                 assert o.num_output_tokens == reqs[int(o.req_id)]["output"], o
@@ -106,10 +126,12 @@ def run_core(model, reqs, tag: str, args) -> dict:
     return {"wall_s": wall, "prefill_s": sum(r.duration_ns for r in log if r.prefill_tokens) / 1e9,
             "decode_s": sum(r.duration_ns for r in dec) / 1e9, "running": statistics.fmean(r.num_seqs for r in dec),
             "rows": rows, "preemptions": sum(getattr(r, "num_preempted", 0) for r in log), "decode_steps": len(dec),
-            "prefill_steps": len(log) - len(dec), "cached_tokens": max(0, sum(len(r["prompt"]) for r in reqs) - sum(r.prefill_tokens for r in log))}
+            "prefill_steps": len(log) - len(dec), "cached_tokens": max(0, sum(len(r["prompt"]) for r in reqs) - sum(r.prefill_tokens for r in log)),
+            "memory": mem.rows("")}
 
 
 def child(args) -> None:
+    engine = engine_check.verify(args.child[:2])  # stops if this process imported another version
     from minillm import generate
     from minillm.device import select_device
     from minillm.model.loader import load_model
@@ -123,10 +145,11 @@ def child(args) -> None:
     model = load_model(args.model_dir, info.device, info.dtype, **kw)
     if args.child in ("m0", "m1"):
         fn = generate.greedy_generate_no_cache if args.child == "m0" else generate.greedy_generate
-        res = run_loop(model, reqs, fn, info.device)
+        res = run_loop(model, reqs, fn, info.device, cached=args.child == "m1")
     else:
         res = run_core(model, reqs, args.child, args)
     res["device"] = info.name
+    res["engine_check"] = engine
     Path(args.out).write_text(json.dumps(res))
 
 
@@ -219,7 +242,7 @@ def main() -> None:
     workload.write_text(json.dumps(reqs))
     print(f"ladder: {len(reqs)} requests, {sum(len(r['prompt']) for r in reqs)} prompt tokens ({args.shared} shared by "
           f"all), {sum(r['output'] for r in reqs)} output tokens, {args.kv_gb} GiB of KV", flush=True)
-    rows, requests, device = [], [], ""
+    rows, requests, mem, device = [], [], [], ""
     for engine in args.engines.split(","):
         tree = REPO.parent / f"minillm-{engine[:2]}"
         if not tree.exists():
@@ -232,10 +255,13 @@ def main() -> None:
         res = json.loads(out.read_text())
         out.unlink()
         device = res["device"]
+        engine_check.record("M0–M6", res["engine_check"], args.tag)
         r = summarize(engine, res)
         rows.append(r)
         requests += [per_request.row(engine, 0, *x) for x in res["rows"]]  # every request is queued at t=0
         per_request.write(RESULTS / f"ladder_{args.tag}_requests.csv", requests)
+        mem += [{**x, "group": engine} for x in res["memory"]]
+        memory.write(RESULTS / f"ladder_{args.tag}_memory.csv", mem)
         prev = f"  {r['tok_s'] / rows[-2]['tok_s']:5.2f}× {rows[-2]['engine']}" if len(rows) > 1 else ""
         print(f"  {engine:<5}{ADDS[engine]:<22}{r['tok_s']:8.1f} tok/s  {r['wall_s']:7.1f} s (prefill {r['prefill_s']:6.1f}, "
               f"decode {r['decode_s']:6.1f})  TTFT mean {r['ttft_mean_ms'] / 1e3:6.1f} s  TPOT {r['tpot_mean_ms']:6.1f} ms  "

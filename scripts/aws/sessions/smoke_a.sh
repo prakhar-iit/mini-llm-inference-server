@@ -63,9 +63,11 @@ if [[ -z "${DRY_RUN:-}" ]]; then
   echo "run started $(date -u +%FT%TZ) $(git rev-parse --short HEAD)" >>"$OUT/summary.txt"
 fi
 
-# with_server <port> <server env> <server flags> <client command>: start a server, wait for it, run, stop it.
+# with_server <port> <server env> <server flags> <client command> <study> <engine tag> <run tag>: check the engine's version, start a server, wait for it, run, stop it.
 cat >"$OUT/with_server.sh" <<'EOS'
-port=$1 envs=$2 flags=$3 client=$4
+port=$1 envs=$2 flags=$3 client=$4 study=$5 tag=$6 run=$7
+# Stop here if this environment would serve another version of the engine
+env $envs .venv/bin/python benchmarks/engine_check.py "$study" "$tag" --tag "$run" || exit 1
 env $envs .venv/bin/python -m minillm.server --model-dir "$MINILLM_MODEL_DIR" --port "$port" $flags &
 pid=$!
 trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null' EXIT
@@ -116,30 +118,36 @@ step kernels_fi 30m "$PY -m pytest -q -rs -s -m 'slow or not slow' -k flashinfer
 # --- A5 every study's smoke command ---------------------------------------------------------------------------
 # Request-based studies send 200 requests (S6: 20 at each of 5 shared fractions, cache off and on = 200), fixed by
 # the seed, so every engine and every rerun gets the same ones.
-# S2, S3 and S4 measure an earlier milestone's engine, so each runs from a worktree at its tag.
-step worktrees 1m "for t in m2 m3 m4; do test -d ../minillm-\$t || git worktree add ../minillm-\$t \$t || exit 1; done"
-step s0_tiny 10m "$PY benchmarks/s0_no_cache.py --tiny --tag smoke-$NAME-tiny"
-step s0 15m "$PY benchmarks/s0_no_cache.py --model-dir $M --lengths 128,512,2048 --reps 20 --gen-tokens 32 --tag smoke-$NAME"
-step s1 15m "$PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128,512,2048 --prefill-reps 20 --decode-tokens 300 --tag smoke-$NAME"
+# Every study runs its milestone's own code from a worktree at that tag, and stops if it would run any other
+# (benchmarks/engine_check.py); the versions used go to results/engines_<tag>.csv.
+step worktrees 1m "for t in m0 m1 m2 m3 m4 m5 m6; do test -d ../minillm-\$t || git worktree add ../minillm-\$t \$t || exit 1; done"
+# 646 tokens = the average text length while M0 generates in the M0–M6 test; 617 = its average prompt. crosscheck.py
+# compares the two tests there.
+step s0_tiny 10m "PYTHONPATH=../minillm-m0/src $PY benchmarks/s0_no_cache.py --tiny --tag smoke-$NAME-tiny"
+step s0 15m "PYTHONPATH=../minillm-m0/src $PY benchmarks/s0_no_cache.py --model-dir $M --lengths 128,256,512,617,646,1024,2048,4096 --reps 20 --gen-tokens 32 --tag smoke-$NAME"
+step s1 15m "PYTHONPATH=../minillm-m1/src $PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128,256,512,617,646,1024,2048,4096 --prefill-reps 20 --decode-tokens 300 --tag smoke-$NAME"
 # One long decode, to compare the calculated memory bandwidth with DCGM's
-[[ -n "${DRY_RUN:-}" || -f $OUT/dcgm.ok ]] && step s1_check 10m "$PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128 --prefill-reps 1 --decode-tokens 1500 --tag smoke-$NAME-check"
-step s2 30m "$WS 8000 PYTHONPATH=../minillm-m2/src '--max-model-len 2048 --timeline-log $OUT/s2_timeline.jsonl' '$PY benchmarks/s2_overhead_queueing.py --base-url http://127.0.0.1:8000 --vocab-size 128256 --overhead-n 20 --service-n 20 --per-rate 200 --warmup 0 --output-len 8 --rhos 0.3,0.6,0.9 --tag smoke-$NAME'"
+[[ -n "${DRY_RUN:-}" || -f $OUT/dcgm.ok ]] && step s1_check 10m "PYTHONPATH=../minillm-m1/src $PY benchmarks/s1_prefill_decode.py --model-dir $M --gpu l4 --prompt-lengths 128 --prefill-reps 1 --decode-tokens 1500 --tag smoke-$NAME-check"
+step s2 30m "$WS 8000 PYTHONPATH=../minillm-m2/src '--max-model-len 2048 --timeline-log $OUT/s2_timeline.jsonl' '$PY benchmarks/s2_overhead_queueing.py --base-url http://127.0.0.1:8000 --vocab-size 128256 --overhead-n 20 --service-n 20 --per-rate 200 --warmup 0 --output-len 8 --rhos 0.3,0.6,0.9 --tag smoke-$NAME' S2 m2 smoke-$NAME"
 step s3 30m "PYTHONPATH=../minillm-m3/src $PY benchmarks/s3_batch_sweep.py --model-dir $M --gpu l4 --batches 1,2,4,8,16 --decode-steps 32 --mixed-requests 200 --tag smoke-$NAME"
 # The real S4 data (arXiv papers, UltraChat prompts) at its real prompt length, so a broken download shows up here.
-step s4_data 20m "$WS 8000 PYTHONPATH=../minillm-m4/src '--max-model-len 8192 --max-batch-size 2' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 --tokenizer $M --a-shape 8000,16 --b-shape 64,32 --rates 0.5 --per-rate 20 --warmup 0 --tag smoke-$NAME-data'"
+step s4_data 20m "$WS 8000 PYTHONPATH=../minillm-m4/src '--max-model-len 8192 --max-batch-size 2' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 --tokenizer $M --a-shape 8000,16 --b-shape 64,32 --rates 0.5 --per-rate 20 --warmup 0 --tag smoke-$NAME-data' S4 m4 smoke-$NAME-data"
 # The same 200 real requests (fixed by the seed, prompts and arrival times included) to M3 and to M4.
 S4="--tokenizer $M --a-shape 2000,50 --b-shape 64,128 --rates 1 --per-rate 200 --warmup 0"
 # The server writes its step log when idle and appends, so: a fresh file, and a pause before the server is stopped.
-step s4_m3 20m "rm -f $OUT/s4_m3_steps.jsonl; $WS 8001 PYTHONPATH=../minillm-m3/src '--max-model-len 2560 --max-batch-size 4 --step-log $OUT/s4_m3_steps.jsonl' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8001 $S4 --tag smoke-$NAME-m3 && sleep 2'"
-step s4_m4 20m "rm -f $OUT/s4_m4_steps.jsonl; $WS 8000 PYTHONPATH=../minillm-m4/src '--max-model-len 2560 --max-batch-size 4 --step-log $OUT/s4_m4_steps.jsonl' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 $S4 --tag smoke-$NAME-m4 && sleep 2'"
+step s4_m3 20m "rm -f $OUT/s4_m3_steps.jsonl; $WS 8001 PYTHONPATH=../minillm-m3/src '--max-model-len 2560 --max-batch-size 4 --step-log $OUT/s4_m3_steps.jsonl' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8001 $S4 --tag smoke-$NAME-m3 && sleep 2' S4 m3 smoke-$NAME"
+step s4_m4 20m "rm -f $OUT/s4_m4_steps.jsonl; $WS 8000 PYTHONPATH=../minillm-m4/src '--max-model-len 2560 --max-batch-size 4 --step-log $OUT/s4_m4_steps.jsonl' '$PY benchmarks/s4_mixed_traffic.py --base-url http://127.0.0.1:8000 $S4 --tag smoke-$NAME-m4 && sleep 2' S4 m4 smoke-$NAME"
 step s4_compare 5m "$PY benchmarks/s4_mixed_traffic.py --compare smoke-$NAME-m3,smoke-$NAME-m4"
 S5="--model-dir $M --kv-gb 1 --max-model-len 2048 --requests 200 --out-max 256 --batches 1,8 --contexts 256,1024"
-step s5 45m "$PY benchmarks/s5_kv_pressure.py $S5 --fractions 1,0.5,0.25,0.125 --backends torch_ref,flashinfer --tag smoke-$NAME"
-[[ -n "${DRY_RUN:-}" || -f $OUT/venv_fa.ok ]] && step s5_fa 20m "$PYFA benchmarks/s5_kv_pressure.py $S5 --skip a,b --backends torch_ref,flash_attn --tag smoke-$NAME-fa"
-step s6 30m "$PY benchmarks/s6_shared_prefixes.py --model-dir $M --prompt-len 1024 --requests 20 --sessions 24 --agent-scale 0.2 --kv-gb 0.5 --tag smoke-$NAME"
+step s5_m4 20m "PYTHONPATH=../minillm-m4/src $PY benchmarks/s5_kv_pressure.py $S5 --layout contiguous --tag smoke-$NAME"
+step s5 45m "PYTHONPATH=../minillm-m5/src $PY benchmarks/s5_kv_pressure.py $S5 --fractions 1,0.5,0.25,0.125 --backends torch_ref,flashinfer --tag smoke-$NAME"
+[[ -n "${DRY_RUN:-}" || -f $OUT/venv_fa.ok ]] && step s5_fa 20m "PYTHONPATH=../minillm-m5/src $PYFA benchmarks/s5_kv_pressure.py $S5 --skip a,b,m4 --backends torch_ref,flash_attn --tag smoke-$NAME-fa"
+step s6 30m "PYTHONPATH=../minillm-m6/src $PY benchmarks/s6_shared_prefixes.py --model-dir $M --prompt-len 1024 --requests 20 --sessions 24 --agent-scale 0.2 --kv-gb 0.5 --tag smoke-$NAME"
 
 # The same 100 real requests through every engine, m0 to m6 (each from its tag).
 step ladder 60m "$PY benchmarks/ladder.py --model-dir $M --tag smoke-$NAME"
+# Fails if two studies disagree by more than 5% on a number they share: look at the difference before reporting.
+step crosscheck 2m "$PY benchmarks/crosscheck.py --tag smoke-$NAME"
 
 # --- A6 G2 on 100 questions ---------------------------------------------------------------------------------
 step g2_hf 30m "$PY benchmarks/g2_quality.py --model-dir $M --engine hf --ppl-tokens 4096 --gsm8k 100"
