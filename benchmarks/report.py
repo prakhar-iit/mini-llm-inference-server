@@ -221,7 +221,8 @@ def engine_use(res: Path, tag: str, c: Cost, engine: str) -> dict | None:
     get = lambda i, ph, key: runs[ns[i]].get((ph, key))  # noqa: E731
     at = min(range(len(ns)), key=lambda i: abs(ns[i] - 1024))
     return {"title": use_title(get, at), "views": use_views("prompt length (tokens)", [f"{n:,}" for n in ns], get),
-            "caption": f"16 requests sent at once at each length. The title is for {ns[at]:,} tokens. {CALCULATED}"}
+            "caption": f"16 requests sent at once at each length. The title is for {ns[at]:,} tokens. {CALCULATED}"
+                       + (" Page copies are not counted, so the real memory speed is higher." if engine in ("m5", "m6") else "")}
 
 
 def all_use(uses: list[dict], memory_path: Path, engines: list[str]) -> dict:
