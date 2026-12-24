@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inference engine codebook</title>
+<meta name="claude:search" content="A step-by-step code walkthrough of a small LLM inference engine in PyTorch: the Llama model with attention and MLP, the KV cache, the paged KV cache, and static, dynamic and continuous batching. Shows the code, what changed, real outputs and a timeline of each batching rule. Also a tutorial or annotated notebook.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1a17);--ink:light-dark(#10211d,#e4eeea);--soft:light-dark(#51635e,#9fb3ad);--line:light-dark(#d5dedb,#29403a);--code:light-dark(#f3f7f5,#12251f);--top:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--kw:light-dark(#00695a,#7fd6c2);--str:light-dark(#8a4b00,#f0c078);--num:light-dark(#b03a26,#ff9a88)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+header{background:var(--top);color:#fff}
+.in{max-width:1060px;margin:auto;padding:clamp(28px,4vw,56px) max(5vw,16px)}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;line-height:1.1;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,50px);margin:0 0 16px}h2{font-size:32px;margin:72px 0 12px;padding-top:28px;border-top:2px solid var(--ink)}h3{font-size:21px;margin:36px 0 8px}
+main h2:first-of-type{margin-top:0;border:0;padding-top:0}
+p,li{max-width:70ch}header p{color:#d8ebe4;margin:0 0 12px}
+.trio{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:24px;margin-top:32px}
+figure{margin:0}figcaption{font-size:14px;margin-bottom:10px;color:#d8ebe4}figcaption strong{display:block;font:700 20px "Inter Tight",Inter,sans-serif;color:#fff}
+.grid{display:grid;grid-template-columns:16px 1fr;gap:4px 6px;align-items:center;font-size:13px}
+.grid b{font-weight:600}.grid i{display:grid;grid-template-columns:repeat(var(--n),1fr);gap:1px}
+u{display:block;height:15px;border-radius:2px;text-decoration:none}
+u.w{background:#2b6a5f}u.p{background:#fff}u.d{background:var(--lime)}u.s{background:#8fb39b}u.x{background:var(--coral)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-top:18px}.key span{display:flex;gap:7px;align-items:center}.key u{width:15px}
+nav{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line)}
+nav div{max-width:1060px;margin:auto;padding:0 max(5vw,16px);display:flex;gap:22px;overflow-x:auto}
+nav a{flex:none;color:var(--ink);text-decoration:none;font-weight:600;font-size:15px;line-height:48px}nav a:hover{text-decoration:underline}
+code,pre{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace}code{font-size:.88em;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{margin:0;overflow-x:auto;font-size:13px;line-height:1.6;padding:16px;tab-size:4}
+.code{position:relative;background:var(--code);border-radius:8px;margin:18px 0}
+.code pre{padding-top:44px}.code button{position:absolute;right:6px;top:2px;min-height:44px;padding:0 12px;border:0;background:none;color:var(--soft);font:600 13px Inter,sans-serif;cursor:pointer}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid var(--coral);outline-offset:-2px}
+.out{background:var(--top);color:var(--lime);border-radius:8px;margin:-8px 0 24px}
+.plain,.diff{background:var(--code);border-radius:8px;margin:18px 0}
+.diff span{display:block;white-space:pre;width:max-content;min-width:100%}.add{background:light-dark(#cdeecb,#1d5138)}.del{background:light-dark(#ffd9d2,#5c2a22)}
+.problem{background:light-dark(#e6f5c8,#1d3a2c);padding:16px 18px;border-radius:8px}
+table{border-collapse:collapse;width:100%;margin:18px 0}th,td{text-align:left;vertical-align:top;padding:10px 14px 10px 0;border-bottom:1px solid var(--line)}th{border-color:var(--ink)}
+summary{cursor:pointer;line-height:44px;font-weight:600}
+.k,.kn,.kd,.kc,.ow{color:var(--kw);font-weight:600}.s1,.s2,.sa,.sd,.si{color:var(--str)}.mi,.mf{color:var(--num)}.c1{color:var(--soft)}.nc,.nf{font-weight:600}.nd{color:var(--kw)}
+@media(max-width:600px){pre{font-size:12px}table{font-size:14px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0 3px 8em}.stack td::before{content:attr(data-l);float:left;width:7.5em;margin-left:-8em;font-weight:600}.stack td:empty{display:none}}
+</style></head><body>
+<header><div class="in"><h1>From a bare model to continuous batching</h1>{{intro}}
+{{picture}}<p style="font-size:14px;margin-top:14px">The same seven requests (A to G) under three batching rules, from the run in chapter 4. Each column is one engine step.</p></div></header>
+<nav><div><a href="#ch1">1. Model</a><a href="#ch2">2. KV cache</a><a href="#ch3">3. Paged cache</a><a href="#ch4">4. Batching</a><a href="#check">Check yourself</a></div></nav>
+<main class="in">
+{{body}}
+</main>
+<script>{
+for(const c of document.querySelectorAll('.stack td')){c.dataset.l=c.closest('table').rows[0].cells[c.cellIndex].textContent}
+document.addEventListener('click',async e=>{const b=e.target.closest('.code button');if(!b)return;
+try{await navigator.clipboard.writeText(b.nextElementSibling.textContent);b.textContent='Copied'}catch{b.textContent='Select and copy by hand'}
+setTimeout(()=>b.textContent='Copy',1500)});
+}</script></body></html>

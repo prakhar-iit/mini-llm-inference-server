@@ -57,6 +57,7 @@ tests/             # one suite, runs on every tier
 benchmarks/        # workload generators (A summarize, B generate, C agent) and runners
 docs/
   distributed_inference_plan.md
+  codebook/        # the engine's code, one idea at a time: model, KV cache, paged cache, batching (notebook + page, built by build.py)
   course/          # the learning course (HTML) built from src/ by build.py; mirrors the artifact
   studies/         # one note per study: S0, S1, ...  (copy _TEMPLATE.md)
   decisions/       # design decision log
