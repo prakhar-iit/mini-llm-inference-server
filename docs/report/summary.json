@@ -1,0 +1,23 @@
+{"lead": "On one GPU, with the same model and the same 100 requests, better software alone raised throughput 97 times, from 8 to 802 tokens per second. The wait for a first token fell from 6 minutes to 2.4 seconds.",
+ "gains": {"head": ["What we added", "Throughput", "Why it helps", "Time per token"], "rows": [
+  ["KV Cache", "3.9×", "Stops rereading the whole text for every token", "121 → 30 ms"],
+  ["Static Batching", "3.4×", "One read of the model serves many requests", "30 → 40 ms"],
+  ["Continuous Batching", "1.4×", "Gives a free place to the next request at once", "40 → 54 ms"],
+  ["PagedKV Cache", "1.4×", "Same memory holds 22 requests on average, not 9", "54 → 114 ms"],
+  ["Prefix Cache", "2.0×", "72% of prompt tokens are reused, not read again", "114 → 153 ms"],
+  ["Flash Attention", "1.9×", "Reads the paged memory in place, without copying", "153 → 61 ms"]]},
+ "findings": [
+  ["Writing answers is limited by memory speed.", "Decode uses 81% of the GPU's memory speed but only 7% of its compute. Running more requests per step is what pays: decode steps write 785 tokens/s with 20 to 39 running and 1,863 with 80 to 100."],
+  ["Reading prompts is limited by compute.", "Prefill stays near 30% of peak compute however large the batch, so its low memory use is not spare throughput. The gain comes from reading fewer tokens."],
+  ["Cache hit rate drives prefill time.", "At a 72% hit rate, total prefill fell from 9.9 to 3.2 seconds. Shared text must come first in the prompt."],
+  ["Throughput costs each user some speed.", "The final engine takes 61 ms per token, above the 50 ms target. One request at a time takes 30 ms."],
+  ["KV cache size limits how many users fit.", "The final engine filled its 2 GB cache and restarted 11 requests, while the 24 GB GPU peaked at 9.4 GB."]],
+ "next": {"head": ["What to do next, on the same GPU", "Expected throughput", "What to watch"], "rows": [
+  ["Share prompt text between requests that start together", "about 1.2×", "Small scheduler change, same answers"],
+  ["Store model weights and KV cache in 8 bits", "about 1.4×", "Needs a quality check"],
+  ["Raise the KV cache from 2 to 12 GB and run more requests", "to be measured", "Each user's tokens arrive more slowly"],
+  ["Use a small model to guess tokens ahead (speculative decoding)", "to be measured", "Gains shrink as batches grow"],
+  ["Run requests with the longest cached match first", "depends on traffic", "Helps when many shared prompts compete for memory"],
+  ["Read long prompts in chunks", "small", "Mainly shortens pauses"]]},
+ "after": "The first two together could reach about 1.8×, or 1,440 tokens per second. These are estimates from this run, not measurements. With several servers, sending each request to the one that already holds its prompt adds to the hit rate.",
+ "limits": "Trial results: Llama-3.2-3B on one NVIDIA L4, 23 December 2026. About 83% of each prompt was shared, which favours the prefix cache. The KV Cache engine gave the same 100 maths answers as Hugging Face; the final engine has not had that check yet."}

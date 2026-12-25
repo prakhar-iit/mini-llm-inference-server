@@ -20,6 +20,12 @@ Full roadmap, in build order: [`docs/distributed_inference_plan.md`](docs/distri
 | 4 | Production stacks (vLLM + llm-d / Dynamo on EKS), self-host vs API cost study | — |
 | 5 | Capstone: Kimi K2 (MLA + MoE, expert parallelism) | — |
 
+### Results so far
+
+[`docs/report/index.html`](docs/report/index.html): every engine side by side, one GPU, the same 100 requests: from 8 to 802 output
+tokens per second (download it and open it in a browser). These are trial numbers, Llama-3.2-3B on one NVIDIA L4, 2026-12-23. The
+official ones will come from Llama-3.1-8B on an H100 (decision 25).
+
 ### Names
 
 Charts, reports and the course call each engine by name, from `benchmarks/names.py`. Code and files keep the short
@@ -58,6 +64,7 @@ benchmarks/        # workload generators (A summarize, B generate, C agent) and 
 docs/
   distributed_inference_plan.md
   codebook/        # the engine's code, one idea at a time: model, KV cache, paged cache, batching (notebook + page, built by build.py)
+  report/          # the executive report of the 3B trial run, and its summary text (a copy; raw results stay in results/)
   course/          # the learning course (HTML) built from src/ by build.py; mirrors the artifact
   studies/         # one note per study: S0, S1, ...  (copy _TEMPLATE.md)
   decisions/       # design decision log
